@@ -39,6 +39,15 @@ export interface MonsterEntity {
   lastCheckZ: number;
   floatPhase: number;
   voiceCooldown: number;
+  hp: number;
+  maxHp: number;
+  vanished: boolean;
+  vanishTimer: number;
+  abilityCooldown: number;
+  ambushArmed: boolean;
+  ambushSurgeTimer: number;
+  defeated: boolean;
+  respawnTimer: number;
 }
 
 export class MonsterManager {
@@ -100,6 +109,7 @@ export class MonsterManager {
         exploreGoal
       );
 
+      const maxHp = cfg.maxHp ?? (cfg.aiBehavior === 'slow' ? 4 : 3);
       this.entities.push({
         config: cfg,
         ...photoEntity,
@@ -119,6 +129,15 @@ export class MonsterManager {
         lastCheckZ: worldPos.z,
         floatPhase: i * 1.85,
         voiceCooldown: 1.5 + i * 1.4,
+        hp: maxHp,
+        maxHp,
+        vanished: false,
+        vanishTimer: 0,
+        abilityCooldown: 3 + i * 1.5,
+        ambushArmed: cfg.aiBehavior === 'ambush',
+        ambushSurgeTimer: 0,
+        defeated: false,
+        respawnTimer: 0,
       });
     }
   }
@@ -222,12 +241,99 @@ export class MonsterManager {
     onPlayerCaught: (monster: MonsterConfig, previewFaceUrl?: string) => void,
     colliders: AABBCollider[] = [],
     getGroundHeightAt?: (x: number, z: number) => number,
-    playerFlashlightOn = true
+    playerFlashlightOn = true,
+    callbacks?: {
+      onPlayerFrozen?: (seconds: number, monster: MonsterConfig) => void;
+      onMonsterVanishEffect?: (pos: THREE.Vector3, accent: string) => void;
+      onMonsterRespawned?: (pos: THREE.Vector3, accent: string) => void;
+    }
   ): number {
     let nearestDist = Infinity;
     const playerCell = worldToCell(playerPos.x, playerPos.z, this.maze.cellSize);
 
     for (const m of this.entities) {
+      if (m.defeated) {
+        m.group.visible = false;
+        audio.updateMonsterSpatialAudio(
+          m.config.id,
+          m.position.x,
+          1.5,
+          m.position.z,
+          999,
+          false,
+          false,
+          m.config.aiBehavior
+        );
+        m.respawnTimer -= dt;
+        if (m.respawnTimer <= 0) {
+          const safeCell = this.pickSafeRespawnCell(playerPos, 10);
+          const worldPos = cellToWorld(safeCell.gx, safeCell.gz, this.maze.cellSize);
+          m.position.set(worldPos.x, 0, worldPos.z);
+          m.velX = 0;
+          m.velZ = 0;
+          m.hp = m.maxHp;
+          m.defeated = false;
+          m.vanished = false;
+          m.vanishTimer = 0;
+          m.abilityCooldown = 4.5;
+          m.aiState = 'patrol';
+          m.ambushArmed = m.config.aiBehavior === 'ambush';
+          m.ambushSurgeTimer = 0;
+          m.homeCell = { ...safeCell };
+          m.exploreGoalCell = this.pickExploreGoalCell(safeCell, 7);
+          m.targetCell = findNextGridStep(
+            this.maze.grid,
+            this.maze.width,
+            this.maze.height,
+            safeCell,
+            m.exploreGoalCell
+          );
+          m.group.position.set(worldPos.x, getGroundHeightAt ? getGroundHeightAt(worldPos.x, worldPos.z) : 0, worldPos.z);
+          m.group.visible = true;
+          callbacks?.onMonsterRespawned?.(
+            new THREE.Vector3(worldPos.x, 1.4, worldPos.z),
+            m.config.accentColor
+          );
+        }
+        continue;
+      }
+
+      const behavior = m.config.aiBehavior;
+      if (m.abilityCooldown > 0) m.abilityCooldown = Math.max(0, m.abilityCooldown - dt);
+      if (m.ambushSurgeTimer > 0) m.ambushSurgeTimer = Math.max(0, m.ambushSurgeTimer - dt);
+
+      if (behavior === 'disappearing' && m.vanished) {
+        m.group.visible = false;
+        audio.updateMonsterSpatialAudio(
+          m.config.id,
+          m.position.x,
+          1.5,
+          m.position.z,
+          999,
+          false,
+          false,
+          behavior
+        );
+        m.vanishTimer -= dt;
+        if (m.vanishTimer <= 0) {
+          m.vanished = false;
+          const relocateCell = this.pickSafeRespawnCell(playerPos, 8, 13);
+          const worldPos = cellToWorld(relocateCell.gx, relocateCell.gz, this.maze.cellSize);
+          m.position.set(worldPos.x, 0, worldPos.z);
+          m.velX = 0;
+          m.velZ = 0;
+          m.group.position.set(worldPos.x, getGroundHeightAt ? getGroundHeightAt(worldPos.x, worldPos.z) : 0, worldPos.z);
+          m.group.visible = true;
+          callbacks?.onMonsterVanishEffect?.(
+            new THREE.Vector3(worldPos.x, 1.4, worldPos.z),
+            m.config.accentColor
+          );
+        }
+        continue;
+      }
+
+      m.group.visible = true;
+
       const dx = playerPos.x - m.position.x;
       const dz = playerPos.z - m.position.z;
       const dist = Math.hypot(dx, dz);
@@ -239,8 +345,7 @@ export class MonsterManager {
         return dist;
       }
 
-      const behavior = m.config.aiBehavior;
-      const lightMult = playerFlashlightOn ? (behavior === 'stalker' ? 1.14 : 1.04) : 0.86;
+      const lightMult = playerFlashlightOn ? (behavior === 'ambush' ? 1.08 : 1.04) : 0.86;
       const detectRange =
         m.config.detectionRadius * (playerSprinting ? 1.15 : 1.0) * lightMult;
       const canSee =
@@ -256,7 +361,28 @@ export class MonsterManager {
           playerPos.z
         );
 
-      const hearDist = behavior === 'rusher' ? 10.6 : behavior === 'stalker' ? 8.8 : 7.4;
+      // Disappearing cloak trigger during chase
+      if (behavior === 'disappearing' && m.aiState === 'chase' && dist <= 9.5 && m.abilityCooldown <= 0) {
+        m.vanished = true;
+        m.vanishTimer = 1.9;
+        m.abilityCooldown = 11.0;
+        m.group.visible = false;
+        audio.playVanishAbilitySfx(dist);
+        callbacks?.onMonsterVanishEffect?.(
+          new THREE.Vector3(m.position.x, 1.4, m.position.z),
+          m.config.accentColor
+        );
+        continue;
+      }
+
+      // Freezing pulse ability (exact 3.0s movement lock)
+      if (behavior === 'freezing' && canSee && dist <= 2.35 && m.abilityCooldown <= 0) {
+        m.abilityCooldown = 9.0;
+        audio.playFreezeSting();
+        callbacks?.onPlayerFrozen?.(3.0, m.config);
+      }
+
+      const hearDist = behavior === 'fast' ? 10.2 : behavior === 'patrolling' ? 8.6 : 7.4;
       const hearsPlayer =
         (playerSprinting && dist <= hearDist) ||
         (playerFlashlightOn && dist <= 3.0) ||
@@ -270,6 +396,15 @@ export class MonsterManager {
           m.aiState = 'chase';
           m.ambushWaitTimer = 0;
           m.voiceCooldown = Math.min(m.voiceCooldown, 0.2);
+          if (behavior === 'ambush' && m.ambushArmed && dist <= 7.2) {
+            m.ambushArmed = false;
+            m.ambushSurgeTimer = 3.5;
+            audio.playAmbushSpringSfx();
+          }
+        } else if (behavior === 'ambush' && m.ambushArmed && dist <= 7.2) {
+          m.ambushArmed = false;
+          m.ambushSurgeTimer = 3.5;
+          audio.playAmbushSpringSfx();
         }
         m.lastKnownPlayerCell = { ...playerCell };
         m.searchTimer = 6.5;
@@ -334,7 +469,8 @@ export class MonsterManager {
         const distHome = Math.abs(myCell.gx - m.homeCell.gx) + Math.abs(myCell.gz - m.homeCell.gz);
         if (distHome <= 1) {
           m.aiState = 'patrol';
-          m.exploreGoalCell = this.pickExploreGoalCell(myCell, 7);
+          m.ambushArmed = behavior === 'ambush';
+          m.exploreGoalCell = this.pickExploreGoalCell(myCell, behavior === 'patrolling' ? 9 : 7);
           m.targetCell = findNextGridStep(
             this.maze.grid,
             this.maze.width,
@@ -361,10 +497,10 @@ export class MonsterManager {
         if (m.ambushWaitTimer > 0) {
           m.ambushWaitTimer -= dt;
         } else if (atExploreGoal) {
-          if (m.config.aiBehavior === 'ambusher') {
+          if (m.config.aiBehavior === 'ambush') {
             m.ambushWaitTimer = 1.6 + Math.random() * 1.8;
           }
-          m.exploreGoalCell = this.pickExploreGoalCell(myCell, 7);
+          m.exploreGoalCell = this.pickExploreGoalCell(myCell, behavior === 'patrolling' ? 9 : 7);
           m.targetCell = findNextGridStep(
             this.maze.grid,
             this.maze.width,
@@ -408,16 +544,20 @@ export class MonsterManager {
       let speed = m.config.patrolSpeed;
       if (m.aiState === 'chase') {
         speed = m.config.chaseSpeed;
-        if (behavior === 'ambusher' && dist < 7.5) {
-          speed *= 1.1;
-        } else if (behavior === 'rusher') {
-          speed *= 1.04;
+        if (behavior === 'fast') {
+          speed *= 1.12;
+        } else if (behavior === 'slow') {
+          speed *= 0.85;
+        } else if (behavior === 'ambush' && m.ambushSurgeTimer > 0) {
+          speed *= 1.15;
         }
       } else if (m.aiState === 'search') {
         speed = m.config.patrolSpeed + (m.config.chaseSpeed - m.config.patrolSpeed) * 0.48;
-        if (behavior === 'stalker') speed *= 1.08;
       } else if (m.aiState === 'return') {
         speed = m.config.patrolSpeed * 1.1;
+      }
+      if (m.aiState === 'patrol' && behavior === 'ambush' && m.ambushArmed && dist < 11.5 && dist > 7.2) {
+        speed *= 0.35;
       }
       if (m.aiState === 'patrol' && m.ambushWaitTimer > 0) {
         speed = 0;
@@ -426,7 +566,7 @@ export class MonsterManager {
       const desiredVx = moveDist > 0.05 && speed > 0 ? (moveDx / moveDist) * speed : 0;
       const desiredVz = moveDist > 0.05 && speed > 0 ? (moveDz / moveDist) * speed : 0;
 
-      const dampRate = behavior === 'rusher' && m.aiState === 'chase' ? 12.5 : 9.5;
+      const dampRate = behavior === 'fast' && m.aiState === 'chase' ? 12.5 : 9.5;
       m.velX = THREE.MathUtils.damp(m.velX, desiredVx, dampRate, dt);
       m.velZ = THREE.MathUtils.damp(m.velZ, desiredVz, dampRate, dt);
 
@@ -488,7 +628,7 @@ export class MonsterManager {
         behavior
       );
 
-      if (dist < 17.5) {
+      if (dist < 8.0) {
         const [minInterval, maxInterval] = this.getClipIntervalForDistance(dist);
         if (m.voiceCooldown > maxInterval) {
           m.voiceCooldown = maxInterval * 0.65;
@@ -520,7 +660,7 @@ export class MonsterManager {
       this.droughtTimer += dt;
       if (this.droughtTimer >= 12) {
         this.droughtTimer = 0;
-        const candidate = this.entities.find((e) => e.aiState === 'patrol');
+        const candidate = this.entities.find((e) => !e.defeated && !e.vanished && e.aiState === 'patrol');
         if (candidate) {
           const lureCell = this.findFairEncounterCell(playerCell, playerPos);
           if (lureCell) {
@@ -545,6 +685,89 @@ export class MonsterManager {
     return nearestDist;
   }
 
+  public tryShootMonsters(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxRange = 28,
+    getGroundHeightAt?: (x: number, z: number) => number
+  ): { hit: boolean; defeated: boolean; hitPos: THREE.Vector3; monster?: MonsterEntity } {
+    const dLen = Math.max(1e-5, dir.length());
+    const dx = dir.x / dLen;
+    const dy = dir.y / dLen;
+    const dz = dir.z / dLen;
+
+    let bestT = maxRange;
+    let bestMonster: MonsterEntity | undefined;
+    const sphereRadius = 0.92;
+
+    for (const m of this.entities) {
+      if (m.defeated || m.vanished) continue;
+      const groundY = getGroundHeightAt ? getGroundHeightAt(m.position.x, m.position.z) : 0;
+      const cx = m.position.x;
+      const cy = groundY + 1.5;
+      const cz = m.position.z;
+
+      const ocX = origin.x - cx;
+      const ocY = origin.y - cy;
+      const ocZ = origin.z - cz;
+      const b = ocX * dx + ocY * dy + ocZ * dz;
+      const c = ocX * ocX + ocY * ocY + ocZ * ocZ - sphereRadius * sphereRadius;
+      const disc = b * b - c;
+      if (disc < 0) continue;
+
+      const t = -b - Math.sqrt(disc);
+      const tHit = t >= 0.2 ? t : -b + Math.sqrt(disc);
+      if (tHit < 0.2 || tHit >= bestT) continue;
+
+      if (
+        !hasLineOfSight(
+          this.maze.grid,
+          this.maze.width,
+          this.maze.height,
+          this.maze.cellSize,
+          origin.x,
+          origin.z,
+          m.position.x,
+          m.position.z
+        )
+      ) {
+        continue;
+      }
+
+      bestT = tHit;
+      bestMonster = m;
+    }
+
+    const hitPos = new THREE.Vector3(
+      origin.x + dx * bestT,
+      origin.y + dy * bestT,
+      origin.z + dz * bestT
+    );
+
+    if (!bestMonster) {
+      return { hit: false, defeated: false, hitPos };
+    }
+
+    bestMonster.hp -= 1;
+    if (bestMonster.hp <= 0) {
+      bestMonster.hp = 0;
+      bestMonster.defeated = true;
+      bestMonster.vanished = false;
+      bestMonster.group.visible = false;
+      bestMonster.respawnTimer = 16.0;
+      return { hit: true, defeated: true, hitPos, monster: bestMonster };
+    }
+
+    // Non-lethal defensive pulse knockback away from shot vector
+    const horizLen = Math.max(0.01, Math.hypot(dx, dz));
+    bestMonster.position.x += (dx / horizLen) * 0.45;
+    bestMonster.position.z += (dz / horizLen) * 0.45;
+    this.resolveWallCollision(bestMonster.position, 0.42);
+    bestMonster.aiState = 'chase';
+
+    return { hit: true, defeated: false, hitPos, monster: bestMonster };
+  }
+
   /**
    * Synchronizes monster visuals and 3D spatial audio from server-authoritative snapshots in multiplayer.
    */
@@ -555,6 +778,10 @@ export class MonsterManager {
       z: number;
       aiState: MonsterAIState;
       isMoving: boolean;
+      hp?: number;
+      maxHp?: number;
+      vanished?: boolean;
+      defeated?: boolean;
     }[],
     dt: number,
     elapsed: number,
@@ -572,6 +799,26 @@ export class MonsterManager {
         m.position.x = THREE.MathUtils.lerp(m.position.x, snap.x, lerpAlpha);
         m.position.z = THREE.MathUtils.lerp(m.position.z, snap.z, lerpAlpha);
         m.aiState = snap.aiState;
+        if (typeof snap.hp === 'number') m.hp = snap.hp;
+        if (typeof snap.maxHp === 'number') m.maxHp = snap.maxHp;
+        m.vanished = Boolean(snap.vanished);
+        m.defeated = Boolean(snap.defeated);
+      }
+
+      const hidden = m.vanished || m.defeated;
+      m.group.visible = !hidden;
+      if (hidden) {
+        audio.updateMonsterSpatialAudio(
+          m.config.id,
+          m.position.x,
+          1.5,
+          m.position.z,
+          999,
+          false,
+          false,
+          m.config.aiBehavior
+        );
+        continue;
       }
 
       const dx = playerPos.x - m.position.x;
@@ -604,7 +851,7 @@ export class MonsterManager {
         m.config.aiBehavior
       );
 
-      if (dist < 17.5) {
+      if (dist < 8.0) {
         const [minInterval, maxInterval] = this.getClipIntervalForDistance(dist);
         if (m.voiceCooldown > maxInterval) {
           m.voiceCooldown = maxInterval * 0.65;
@@ -655,6 +902,41 @@ export class MonsterManager {
       ent.billboardPivot.lookAt(cameraPos.x, cameraPos.y, cameraPos.z);
     }
     return new THREE.Vector3(targetX, cameraPos.y - 0.05, targetZ);
+  }
+
+  private pickSafeRespawnCell(
+    playerPos: THREE.Vector3,
+    minDistMeters: number,
+    maxDistMeters = Infinity
+  ): GridCoord {
+    if (this.walkableCells.length === 0) return { gx: 12, gz: 12 };
+    const cs = this.maze.cellSize;
+    const inBand: GridCoord[] = [];
+    const farEnough: GridCoord[] = [];
+    let bestCell = this.walkableCells[0];
+    let bestDist = -1;
+
+    for (const c of this.walkableCells) {
+      const w = cellToWorld(c.gx, c.gz, cs);
+      const d = Math.hypot(w.x - playerPos.x, w.z - playerPos.z);
+      if (d > bestDist) {
+        bestDist = d;
+        bestCell = c;
+      }
+      if (d >= minDistMeters) {
+        farEnough.push(c);
+        if (d <= maxDistMeters) {
+          inBand.push(c);
+        }
+      }
+    }
+    if (inBand.length > 0) {
+      return { ...inBand[Math.floor(Math.random() * inBand.length)] };
+    }
+    if (farEnough.length > 0) {
+      return { ...farEnough[Math.floor(Math.random() * farEnough.length)] };
+    }
+    return { ...bestCell };
   }
 
   private pickExploreGoalCell(from: GridCoord, minManhattan: number): GridCoord {

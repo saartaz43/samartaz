@@ -64,6 +64,8 @@ interface ServerPlayer {
   isSprinting: boolean;
   status: PlayerStatus;
   downedSecondsLeft: number;
+  frozenSecondsLeft: number;
+  lastShotAt: number;
   postReviveInvuln: number;
   bandages: number;
   revivingTargetId: string | null;
@@ -84,6 +86,15 @@ interface ServerMonster {
   investigatePos: { x: number; z: number } | null;
   investigateTimer: number;
   repathCooldown: number;
+  hp: number;
+  maxHp: number;
+  vanished: boolean;
+  vanishTimer: number;
+  abilityCooldown: number;
+  ambushArmed: boolean;
+  ambushSurgeTimer: number;
+  defeated: boolean;
+  respawnTimer: number;
 }
 
 interface GameRoom {
@@ -99,10 +110,13 @@ interface GameRoom {
   levelEnemyAssignments: Record<LevelId, string[]>;
   maze: MazeData | null;
   monsters: ServerMonster[];
+  monstersDefeated: number;
   collectedItems: Set<number>;
   collectedCups: Set<number>;
   collectedRedBulls: Set<number>;
   collectedBandages: Set<number>;
+  collectedBatteries: Set<number>;
+  collectedAmmos: Set<number>;
   collectedSpecials: Set<string>;
   solvedPuzzleIndices: Set<number>;
   exitUnlocked: boolean;
@@ -365,6 +379,9 @@ export class RoomManager {
       case 'player:state':
         this.onPlayerState(room, player, msg);
         break;
+      case 'player:shoot':
+        this.onPlayerShoot(room, player, msg);
+        break;
       case 'interact:pickup':
         this.onPickup(room, player, msg);
         break;
@@ -437,6 +454,8 @@ export class RoomManager {
       isSprinting: false,
       status: 'alive',
       downedSecondsLeft: 0,
+      frozenSecondsLeft: 0,
+      lastShotAt: 0,
       postReviveInvuln: 0,
       bandages: 0,
       revivingTargetId: null,
@@ -459,10 +478,13 @@ export class RoomManager {
       levelEnemyAssignments: assignMonstersAcrossLevels(),
       maze: null,
       monsters: [],
+      monstersDefeated: 0,
       collectedItems: new Set(),
       collectedCups: new Set(),
       collectedRedBulls: new Set(),
       collectedBandages: new Set(),
+      collectedBatteries: new Set(),
+      collectedAmmos: new Set(),
       collectedSpecials: new Set(),
       solvedPuzzleIndices: new Set(),
       exitUnlocked: false,
@@ -548,6 +570,8 @@ export class RoomManager {
       isSprinting: false,
       status: 'alive',
       downedSecondsLeft: 0,
+      frozenSecondsLeft: 0,
+      lastShotAt: 0,
       postReviveInvuln: 0,
       bandages: 0,
       revivingTargetId: null,
@@ -680,12 +704,15 @@ export class RoomManager {
     room.phase = 'playing';
     room.elapsedSeconds = 0;
     room.totalCollectedAllLevels = 0;
+    room.monstersDefeated = 0;
     room.collectedSpecials.clear();
     room.levelEnemyAssignments = assignMonstersAcrossLevels();
     for (const p of room.players.values()) {
       p.bandages = 0;
       p.status = 'alive';
       p.downedSecondsLeft = 0;
+      p.frozenSecondsLeft = 0;
+      p.lastShotAt = 0;
       p.postReviveInvuln = 0;
       p.revivingTargetId = null;
       p.reviveProgress = 0;
@@ -712,6 +739,7 @@ export class RoomManager {
       p.ready = p.isHost;
       p.status = 'alive';
       p.downedSecondsLeft = 0;
+      p.frozenSecondsLeft = 0;
       p.postReviveInvuln = 0;
       p.bandages = 0;
       p.revivingTargetId = null;
@@ -725,14 +753,21 @@ export class RoomManager {
   private initLevel(room: GameRoom, levelId: LevelId): void {
     room.levelId = levelId;
     room.levelSeed = crypto.randomInt(1, 0x7fffffff);
+    const assignedIds = room.levelEnemyAssignments[levelId] ?? [];
+    const configs = createLevelEnemyConfigs(levelId, assignedIds);
+    const activeChaserUrls = new Set(
+      configs.map((c) => c.faceImageUrl).filter((u): u is string => Boolean(u))
+    );
     const collectedSpecialArr = Array.from(room.collectedSpecials);
-    const maze = generateLevelMaze(levelId, collectedSpecialArr, room.levelSeed);
+    const maze = generateLevelMaze(levelId, collectedSpecialArr, room.levelSeed, activeChaserUrls);
     room.maze = maze;
 
     room.collectedItems.clear();
     room.collectedCups.clear();
     room.collectedRedBulls.clear();
     room.collectedBandages.clear();
+    room.collectedBatteries.clear();
+    room.collectedAmmos.clear();
     room.solvedPuzzleIndices.clear();
     room.exitUnlocked = false;
     room.pendingSquadWipeTimer = null;
@@ -748,6 +783,7 @@ export class RoomManager {
       p.y = 1.65;
       p.z = spawnCenter.z + Math.sin(offsetAngle) * offsetR;
       p.yaw = 0;
+      p.frozenSecondsLeft = 0;
       if (p.status === 'downed') {
         p.status = 'alive';
         p.downedSecondsLeft = 0;
@@ -759,8 +795,6 @@ export class RoomManager {
     }
 
     // Spawn 5 authoritative monsters matching client configs
-    const assignedIds = room.levelEnemyAssignments[levelId] ?? [];
-    const configs = createLevelEnemyConfigs(levelId, assignedIds);
     const openCells: { gx: number; gz: number }[] = [];
     for (let z = 1; z < maze.height - 1; z++) {
       for (let x = 1; x < maze.width - 1; x++) {
@@ -777,6 +811,7 @@ export class RoomManager {
         const pick = openCells[Math.floor(rand() * openCells.length)];
         waypoints.push(pick);
       }
+      const maxHp = cfg.maxHp ?? (cfg.aiBehavior === 'slow' ? 4 : 3);
       return {
         config: cfg,
         x: world.x,
@@ -791,6 +826,15 @@ export class RoomManager {
         investigatePos: null,
         investigateTimer: 0,
         repathCooldown: mIdx * 0.12,
+        hp: maxHp,
+        maxHp,
+        vanished: false,
+        vanishTimer: 0,
+        abilityCooldown: 3 + mIdx * 1.5,
+        ambushArmed: cfg.aiBehavior === 'ambush',
+        ambushSurgeTimer: 0,
+        defeated: false,
+        respawnTimer: 0,
       };
     });
   }
@@ -839,8 +883,11 @@ export class RoomManager {
       return;
     }
 
-    // 3. Player timers (post-revive invulnerability & downed bleed-out)
+    // 3. Player timers (freeze, post-revive invulnerability & downed bleed-out)
     for (const p of room.players.values()) {
+      if (p.frozenSecondsLeft > 0) {
+        p.frozenSecondsLeft = Math.max(0, p.frozenSecondsLeft - dt);
+      }
       if (p.postReviveInvuln > 0) {
         p.postReviveInvuln = Math.max(0, p.postReviveInvuln - dt);
       }
@@ -914,6 +961,57 @@ export class RoomManager {
     for (const m of room.monsters) {
       if (!m.config.enabled) continue;
       if (m.repathCooldown > 0) m.repathCooldown -= dt;
+      if (m.abilityCooldown > 0) m.abilityCooldown = Math.max(0, m.abilityCooldown - dt);
+      if (m.ambushSurgeTimer > 0) m.ambushSurgeTimer = Math.max(0, m.ambushSurgeTimer - dt);
+
+      if (m.defeated) {
+        m.respawnTimer -= dt;
+        if (m.respawnTimer <= 0) {
+          const safeCell = this.pickSafeCellFromPlayers(maze, alivePlayers, 10);
+          const world = cellToWorld(safeCell.gx, safeCell.gz, maze.cellSize);
+          m.x = world.x;
+          m.z = world.z;
+          m.hp = m.maxHp;
+          m.defeated = false;
+          m.vanished = false;
+          m.vanishTimer = 0;
+          m.abilityCooldown = 4.5;
+          m.state = 'patrol';
+          m.chasingPlayerId = null;
+          m.ambushArmed = m.config.aiBehavior === 'ambush';
+          m.ambushSurgeTimer = 0;
+          m.targetCell = null;
+          this.broadcastEvent(room, {
+            kind: 'monster_respawned',
+            monsterId: m.config.id,
+            x: m.x,
+            y: m.y,
+            z: m.z,
+          });
+        }
+        continue;
+      }
+
+      const behavior = m.config.aiBehavior;
+      if (behavior === 'disappearing' && m.vanished) {
+        m.vanishTimer -= dt;
+        if (m.vanishTimer <= 0) {
+          m.vanished = false;
+          const relocateCell = this.pickSafeCellFromPlayers(maze, alivePlayers, 8, 13);
+          const world = cellToWorld(relocateCell.gx, relocateCell.gz, maze.cellSize);
+          m.x = world.x;
+          m.z = world.z;
+          m.targetCell = null;
+          this.broadcastEvent(room, {
+            kind: 'monster_vanished',
+            monsterId: m.config.id,
+            x: m.x,
+            y: m.y,
+            z: m.z,
+          });
+        }
+        continue;
+      }
 
       // Pick nearest detectable alive player
       let detectedPlayer: ServerPlayer | null = null;
@@ -956,7 +1054,42 @@ export class RoomManager {
         }
       }
 
+      if (behavior === 'disappearing' && m.state === 'chase' && nearestAliveDist <= 9.5 && m.abilityCooldown <= 0) {
+        m.vanished = true;
+        m.vanishTimer = 1.9;
+        m.abilityCooldown = 11.0;
+        this.broadcastEvent(room, {
+          kind: 'monster_vanished',
+          monsterId: m.config.id,
+          x: m.x,
+          y: m.y,
+          z: m.z,
+        });
+        continue;
+      }
+
+      if (behavior === 'freezing' && detectedPlayer && m.abilityCooldown <= 0) {
+        const distToDet = Math.hypot(detectedPlayer.x - m.x, detectedPlayer.z - m.z);
+        if (distToDet <= 2.35) {
+          m.abilityCooldown = 9.0;
+          detectedPlayer.frozenSecondsLeft = 3.0;
+          this.broadcastEvent(room, {
+            kind: 'player_frozen',
+            targetId: detectedPlayer.id,
+            targetName: detectedPlayer.name,
+            monsterId: m.config.id,
+            monsterName: m.config.name,
+            messageAr: `تجمّد ${detectedPlayer.name} لـ ٣ ثوانٍ بسبب ${m.config.name}!`,
+          });
+        }
+      }
+
       if (detectedPlayer) {
+        const distToDet = Math.hypot(detectedPlayer.x - m.x, detectedPlayer.z - m.z);
+        if (behavior === 'ambush' && m.ambushArmed && distToDet <= 7.2) {
+          m.ambushArmed = false;
+          m.ambushSurgeTimer = 3.5;
+        }
         m.state = 'chase';
         m.chasingPlayerId = detectedPlayer.id;
         m.investigatePos = { x: detectedPlayer.x, z: detectedPlayer.z };
@@ -969,6 +1102,7 @@ export class RoomManager {
         if (m.investigateTimer <= 0) {
           m.state = 'patrol';
           m.investigatePos = null;
+          m.ambushArmed = behavior === 'ambush';
         }
       }
 
@@ -978,6 +1112,9 @@ export class RoomManager {
 
       if (m.state === 'chase' && detectedPlayer) {
         moveSpeed = m.config.chaseSpeed;
+        if (behavior === 'fast') moveSpeed *= 1.12;
+        else if (behavior === 'slow') moveSpeed *= 0.85;
+        else if (behavior === 'ambush' && m.ambushSurgeTimer > 0) moveSpeed *= 1.15;
         const los = hasLineOfSight(
           maze.grid,
           maze.width,
@@ -1028,9 +1165,13 @@ export class RoomManager {
         if (Math.hypot(m.investigatePos.x - m.x, m.investigatePos.z - m.z) < 0.7) {
           m.state = 'patrol';
           m.investigatePos = null;
+          m.ambushArmed = behavior === 'ambush';
         }
       } else {
         // Patrol waypoints
+        if (behavior === 'ambush' && m.ambushArmed && nearestAliveDist < 11.5 && nearestAliveDist > 7.2) {
+          moveSpeed *= 0.35;
+        }
         const wpCell = m.patrolWaypoints[m.patrolIndex % m.patrolWaypoints.length];
         const wpCenter = cellToWorld(wpCell.gx, wpCell.gz, maze.cellSize);
         if (Math.hypot(wpCenter.x - m.x, wpCenter.z - m.z) < 0.9) {
@@ -1130,13 +1271,55 @@ export class RoomManager {
     });
   }
 
+  private pickSafeCellFromPlayers(
+    maze: MazeData,
+    players: ServerPlayer[],
+    minDistMeters: number,
+    maxDistMeters = Infinity
+  ): { gx: number; gz: number } {
+    const candidatesInBand: { gx: number; gz: number }[] = [];
+    const candidatesFar: { gx: number; gz: number }[] = [];
+    let bestCell = { gx: 12, gz: 12 };
+    let bestMinD = -1;
+
+    for (let z = 1; z < maze.height - 1; z++) {
+      for (let x = 1; x < maze.width - 1; x++) {
+        if (maze.grid[z][x] !== 0) continue;
+        const w = cellToWorld(x, z, maze.cellSize);
+        let minD = Infinity;
+        for (const p of players) {
+          const d = Math.hypot(w.x - p.x, w.z - p.z);
+          if (d < minD) minD = d;
+        }
+        if (players.length === 0) minD = 20;
+        if (minD > bestMinD) {
+          bestMinD = minD;
+          bestCell = { gx: x, gz: z };
+        }
+        if (minD >= minDistMeters) {
+          candidatesFar.push({ gx: x, gz: z });
+          if (minD <= maxDistMeters) {
+            candidatesInBand.push({ gx: x, gz: z });
+          }
+        }
+      }
+    }
+    if (candidatesInBand.length > 0) {
+      return candidatesInBand[crypto.randomInt(candidatesInBand.length)];
+    }
+    if (candidatesFar.length > 0) {
+      return candidatesFar[crypto.randomInt(candidatesFar.length)];
+    }
+    return bestCell;
+  }
+
   private onPlayerState(
     room: GameRoom,
     player: ServerPlayer,
     msg: Extract<ClientToServerMessage, { type: 'player:state' }>
   ): void {
     if (room.phase !== 'playing' || !room.maze) return;
-    if (player.status !== 'alive') {
+    if (player.status !== 'alive' || player.frozenSecondsLeft > 0.1) {
       player.isMoving = false;
       player.isSprinting = false;
       if (typeof msg.yaw === 'number' && Number.isFinite(msg.yaw)) {
@@ -1174,6 +1357,111 @@ export class RoomManager {
     player.flashlightOn = Boolean(msg.flashlightOn);
     player.isMoving = Boolean(msg.isMoving);
     player.isSprinting = Boolean(msg.isSprinting);
+  }
+
+  private onPlayerShoot(
+    room: GameRoom,
+    player: ServerPlayer,
+    msg: Extract<ClientToServerMessage, { type: 'player:shoot' }>
+  ): void {
+    if (room.phase !== 'playing' || !room.maze || player.status !== 'alive') return;
+    const now = Date.now();
+    if (now - player.lastShotAt < 260) return;
+    player.lastShotAt = now;
+
+    if (
+      !Number.isFinite(msg.originX) ||
+      !Number.isFinite(msg.originY) ||
+      !Number.isFinite(msg.originZ) ||
+      !Number.isFinite(msg.dirX) ||
+      !Number.isFinite(msg.dirY) ||
+      !Number.isFinite(msg.dirZ)
+    ) {
+      return;
+    }
+
+    const dLen = Math.hypot(msg.dirX, msg.dirY, msg.dirZ);
+    if (dLen < 1e-5) return;
+    const dx = msg.dirX / dLen;
+    const dy = msg.dirY / dLen;
+    const dz = msg.dirZ / dLen;
+
+    const maze = room.maze;
+    let bestT = 28;
+    let bestMonster: ServerMonster | null = null;
+    const radius = 0.92;
+
+    for (const m of room.monsters) {
+      if (!m.config.enabled || m.defeated || m.vanished) continue;
+      const ocX = msg.originX - m.x;
+      const ocY = msg.originY - 1.5;
+      const ocZ = msg.originZ - m.z;
+      const b = ocX * dx + ocY * dy + ocZ * dz;
+      const c = ocX * ocX + ocY * ocY + ocZ * ocZ - radius * radius;
+      const disc = b * b - c;
+      if (disc < 0) continue;
+
+      const t1 = -b - Math.sqrt(disc);
+      const tHit = t1 >= 0.2 ? t1 : -b + Math.sqrt(disc);
+      if (tHit < 0.2 || tHit >= bestT) continue;
+
+      if (
+        !hasLineOfSight(
+          maze.grid,
+          maze.width,
+          maze.height,
+          maze.cellSize,
+          msg.originX,
+          msg.originZ,
+          m.x,
+          m.z
+        )
+      ) {
+        continue;
+      }
+      bestT = tHit;
+      bestMonster = m;
+    }
+
+    if (!bestMonster) return;
+
+    bestMonster.hp -= 1;
+    if (bestMonster.hp <= 0) {
+      bestMonster.hp = 0;
+      bestMonster.defeated = true;
+      bestMonster.vanished = false;
+      bestMonster.respawnTimer = 16.0;
+      room.monstersDefeated += 1;
+      this.broadcastEvent(room, {
+        kind: 'monster_hit',
+        actorId: player.id,
+        actorName: player.name,
+        monsterId: bestMonster.config.id,
+        monsterName: bestMonster.config.name,
+        x: bestMonster.x,
+        y: bestMonster.y,
+        z: bestMonster.z,
+        messageAr: `أبعد ${player.name} المطارد ${bestMonster.config.name} مؤقتاً!`,
+      });
+    } else {
+      const horizLen = Math.max(0.01, Math.hypot(dx, dz));
+      const nx = bestMonster.x + (dx / horizLen) * 0.45;
+      const nz = bestMonster.z + (dz / horizLen) * 0.45;
+      const cell = worldToCell(nx, nz, maze.cellSize, maze.width, maze.height);
+      if (maze.grid[cell.gz]?.[cell.gx] === 0) {
+        bestMonster.x = nx;
+        bestMonster.z = nz;
+      }
+      bestMonster.state = 'chase';
+      this.broadcastEvent(room, {
+        kind: 'monster_hit',
+        actorId: player.id,
+        monsterId: bestMonster.config.id,
+        x: bestMonster.x,
+        y: bestMonster.y,
+        z: bestMonster.z,
+      });
+    }
   }
 
   private onPickup(
@@ -1246,6 +1534,34 @@ export class RoomManager {
         index: idx,
         messageAr: `حصل ${player.name} على ضمادة إسعاف (${player.bandages})`,
       });
+    } else if (msg.kind === 'battery' && typeof msg.index === 'number') {
+      const idx = msg.index;
+      if (idx < 0 || idx >= maze.batteryCells.length || room.collectedBatteries.has(idx)) return;
+      const cell = maze.batteryCells[idx];
+      const pos = cellToWorld(cell.gx, cell.gz, maze.cellSize);
+      if (Math.hypot(player.x - pos.x, player.z - pos.z) > maxRange) return;
+
+      room.collectedBatteries.add(idx);
+      this.broadcastEvent(room, {
+        kind: 'pickup_battery',
+        actorId: player.id,
+        actorName: player.name,
+        index: idx,
+      });
+    } else if (msg.kind === 'ammo' && typeof msg.index === 'number') {
+      const idx = msg.index;
+      if (idx < 0 || idx >= maze.ammoCells.length || room.collectedAmmos.has(idx)) return;
+      const cell = maze.ammoCells[idx];
+      const pos = cellToWorld(cell.gx, cell.gz, maze.cellSize);
+      if (Math.hypot(player.x - pos.x, player.z - pos.z) > maxRange) return;
+
+      room.collectedAmmos.add(idx);
+      this.broadcastEvent(room, {
+        kind: 'pickup_ammo',
+        actorId: player.id,
+        actorName: player.name,
+        index: idx,
+      });
     } else if (msg.kind === 'special' && typeof msg.specialId === 'string') {
       const sp = maze.specialCollectibles.find((s) => s.item.id === msg.specialId);
       if (!sp || room.collectedSpecials.has(sp.item.id)) return;
@@ -1282,24 +1598,53 @@ export class RoomManager {
       isCorrect =
         seq.length === puzzle.correctSequenceUrls.length &&
         puzzle.correctSequenceUrls.every((url, i) => seq[i] === url);
+    } else if (puzzle.kind === 'clock') {
+      isCorrect = Boolean(
+        puzzle.clockTargets && msg.clockAnswer === puzzle.clockTargets.correctAnswer
+      );
+    } else if (puzzle.kind === 'number_sequence') {
+      isCorrect = Boolean(
+        puzzle.numberSeqTargets && msg.numberAnswer === puzzle.numberSeqTargets.correctAnswer
+      );
     } else if (puzzle.kind === 'match') {
       const matches = (msg.matches ?? {}) as Record<string, PuzzleSymbolId>;
       isCorrect =
         puzzle.matchTargets.length > 0 &&
         puzzle.matchTargets.every((t) => matches[t.imageUrl] === t.expectedSymbol);
-    } else if (puzzle.kind === 'tally') {
-      const tallies = msg.tallies ?? {};
-      isCorrect =
-        puzzle.tallyTargets.length > 0 &&
-        puzzle.tallyTargets.every((t) => tallies[t.imageUrl] === t.expectedCount);
+    } else if (puzzle.kind === 'memory') {
+      const seq = msg.sequence ?? [];
+      isCorrect = Boolean(
+        puzzle.memoryTargets &&
+          seq.length === puzzle.memoryTargets.sequenceUrls.length &&
+          puzzle.memoryTargets.sequenceUrls.every((u, i) => seq[i] === u)
+      );
+    } else if (puzzle.kind === 'color_sequence') {
+      const cols = msg.colorSequence ?? [];
+      isCorrect = Boolean(
+        puzzle.colorSeqTargets &&
+          cols.length === puzzle.colorSeqTargets.correctColors.length &&
+          puzzle.colorSeqTargets.correctColors.every((c, i) => cols[i] === c)
+      );
+    } else if (puzzle.kind === 'pattern') {
+      isCorrect = Boolean(
+        puzzle.patternTargets && msg.patternAnswer === puzzle.patternTargets.correctAnswer
+      );
+    } else if (puzzle.kind === 'logic') {
+      isCorrect = Boolean(
+        puzzle.logicTargets && msg.logicOptionId === puzzle.logicTargets.correctOptionId
+      );
+    } else if (puzzle.kind === 'object_arrangement') {
+      const order = msg.objectOrder ?? [];
+      isCorrect = Boolean(
+        puzzle.objectArrTargets &&
+          order.length === puzzle.objectArrTargets.correctOrderIds.length &&
+          puzzle.objectArrTargets.correctOrderIds.every((id, i) => order[i] === id)
+      );
     } else if (puzzle.kind === 'cipher') {
       const cipher = msg.cipher ?? {};
       const targets = puzzle.cipherTargets ?? [];
       isCorrect =
         targets.length > 0 && targets.every((t) => cipher[t.imageUrl] === t.codeDigit);
-    } else if (puzzle.kind === 'oddOne') {
-      const anomaly = (puzzle.oddOneTargets ?? []).find((t) => t.isAnomaly);
-      isCorrect = Boolean(anomaly && msg.oddOneUrl === anomaly.imageUrl);
     }
 
     if (!isCorrect) {
@@ -1535,6 +1880,7 @@ export class RoomManager {
       isSprinting: p.isSprinting,
       status: p.status,
       downedSecondsLeft: p.downedSecondsLeft,
+      frozenSecondsLeft: p.frozenSecondsLeft,
       bandages: p.bandages,
       revivingTargetId: p.revivingTargetId,
       reviveProgress: p.reviveProgress,
@@ -1548,6 +1894,10 @@ export class RoomManager {
       yaw: m.yaw,
       state: m.state,
       chasingPlayerId: m.chasingPlayerId,
+      hp: m.hp,
+      maxHp: m.maxHp,
+      vanished: m.vanished,
+      defeated: m.defeated,
     }));
 
     return {
@@ -1557,12 +1907,15 @@ export class RoomManager {
       totalItems: room.maze?.collectibleCells.length ?? 20,
       solvedPuzzleIndices: Array.from(room.solvedPuzzleIndices),
       exitUnlocked: room.exitUnlocked,
+      monstersDefeated: room.monstersDefeated,
       players,
       monsters,
       collectedItems: Array.from(room.collectedItems),
       collectedCups: Array.from(room.collectedCups),
       collectedRedBulls: Array.from(room.collectedRedBulls),
       collectedBandages: Array.from(room.collectedBandages),
+      collectedBatteries: Array.from(room.collectedBatteries),
+      collectedAmmos: Array.from(room.collectedAmmos),
       collectedSpecials: Array.from(room.collectedSpecials),
     };
   }

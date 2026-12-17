@@ -52,6 +52,7 @@ export interface NetworkPlayerTransform {
   isSprinting: boolean;
   status: PlayerStatus;
   downedSecondsLeft: number;
+  frozenSecondsLeft: number;
   bandages: number;
   revivingTargetId: string | null;
   reviveProgress: number;
@@ -65,6 +66,10 @@ export interface NetworkMonsterSnapshot {
   yaw: number;
   state: 'patrol' | 'chase' | 'investigate';
   chasingPlayerId: string | null;
+  hp: number;
+  maxHp: number;
+  vanished: boolean;
+  defeated: boolean;
 }
 
 export interface WorldSnapshot {
@@ -74,12 +79,15 @@ export interface WorldSnapshot {
   totalItems: number;
   solvedPuzzleIndices: number[];
   exitUnlocked: boolean;
+  monstersDefeated: number;
   players: NetworkPlayerTransform[];
   monsters: NetworkMonsterSnapshot[];
   collectedItems: number[];
   collectedCups: number[];
   collectedRedBulls: number[];
   collectedBandages: number[];
+  collectedBatteries: number[];
+  collectedAmmos: number[];
   collectedSpecials: string[];
 }
 
@@ -100,6 +108,8 @@ export type WorldEventKind =
   | 'pickup_cup'
   | 'pickup_redbull'
   | 'pickup_bandage'
+  | 'pickup_battery'
+  | 'pickup_ammo'
   | 'pickup_special'
   | 'puzzle_solved'
   | 'puzzle_failed'
@@ -107,7 +117,11 @@ export type WorldEventKind =
   | 'exit_locked'
   | 'player_downed'
   | 'player_revived'
-  | 'player_eliminated';
+  | 'player_eliminated'
+  | 'player_frozen'
+  | 'monster_hit'
+  | 'monster_vanished'
+  | 'monster_respawned';
 
 export interface WorldEventPayload {
   kind: WorldEventKind;
@@ -117,10 +131,26 @@ export interface WorldEventPayload {
   targetName?: string;
   index?: number;
   specialId?: string;
+  monsterId?: string;
   monsterName?: string;
   monsterFaceUrl?: string;
   monsterAudioUrl?: string;
+  x?: number;
+  y?: number;
+  z?: number;
   messageAr?: string;
+}
+
+export interface PuzzleSubmitAnswer {
+  sequence?: string[];
+  matches?: Record<string, PuzzleSymbolId>;
+  cipher?: Record<string, string>;
+  clockAnswer?: string;
+  numberAnswer?: number;
+  colorSequence?: string[];
+  patternAnswer?: string;
+  logicOptionId?: string;
+  objectOrder?: string[];
 }
 
 export type ClientToServerMessage =
@@ -168,20 +198,24 @@ export type ClientToServerMessage =
       isSprinting: boolean;
     }
   | {
+      type: 'player:shoot';
+      originX: number;
+      originY: number;
+      originZ: number;
+      dirX: number;
+      dirY: number;
+      dirZ: number;
+    }
+  | {
       type: 'interact:pickup';
-      kind: 'item' | 'cup' | 'redbull' | 'bandage' | 'special';
+      kind: 'item' | 'cup' | 'redbull' | 'bandage' | 'battery' | 'ammo' | 'special';
       index?: number;
       specialId?: string;
     }
-  | {
+  | ({
       type: 'puzzle:submit';
       puzzleIndex: number;
-      sequence?: string[];
-      matches?: Record<string, PuzzleSymbolId>;
-      tallies?: Record<string, number>;
-      cipher?: Record<string, string>;
-      oddOneUrl?: string;
-    }
+    } & PuzzleSubmitAnswer)
   | {
       type: 'revive:hold';
       targetId: string | null;

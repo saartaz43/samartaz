@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { COLLECTIBLE_IMAGE_URL } from '../assets/GameAssets';
+import { LEVEL_COLLECTIBLES, NEW_FEATURED_IMAGES } from '../assets/GameAssets';
 import {
   createPhotoAuraTexture,
   loadMonsterFaceTexture,
@@ -8,6 +8,7 @@ import {
 import { LevelTextureSet } from '../textures/proceduralTextures';
 import {
   AABBCollider,
+  ColorTokenId,
   LevelPuzzleData,
   PuzzleCluePlacement,
   PuzzleSymbolId,
@@ -17,7 +18,6 @@ import { LEVEL_CONFIGS, LevelConfig } from './LevelConfigs';
 import {
   cellToWorld,
   FurniturePlacement,
-  hasLineOfSight,
   MazeData,
   PosterCondition,
   PosterSizeTier,
@@ -68,16 +68,44 @@ export interface BandageInstance {
   phaseOffset: number;
 }
 
+export interface BatteryInstance {
+  id: number;
+  position: THREE.Vector3;
+  group: THREE.Group;
+  cellPivot: THREE.Group;
+  collected: boolean;
+  phaseOffset: number;
+}
+
+export interface AmmoInstance {
+  id: number;
+  position: THREE.Vector3;
+  group: THREE.Group;
+  cellPivot: THREE.Group;
+  collected: boolean;
+  phaseOffset: number;
+}
+
 export interface WallPaintingInstance {
   id: number;
   position: THREE.Vector3;
   normal: THREE.Vector3;
+  imageUrl: string;
+  titleAr: string;
   discovered: boolean;
 }
 
 export interface SparkParticle {
   mesh: THREE.Mesh;
   vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+interface PulseTracer {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  geo: THREE.CylinderGeometry;
   life: number;
   maxLife: number;
 }
@@ -133,6 +161,8 @@ export class BackroomsWorld {
   public readonly waterCups: WaterCupInstance[] = [];
   public readonly redBulls: RedBullInstance[] = [];
   public readonly bandages: BandageInstance[] = [];
+  public readonly batteries: BatteryInstance[] = [];
+  public readonly ammos: AmmoInstance[] = [];
   public readonly wallPaintings: WallPaintingInstance[] = [];
   public readonly puzzleTerminals: PuzzleTerminalInstance[] = [];
   public readonly puzzleClues: PuzzleClueInstance[] = [];
@@ -155,6 +185,7 @@ export class BackroomsWorld {
   private readonly pooledSconceLights: THREE.PointLight[] = [];
 
   private readonly sparks: SparkParticle[] = [];
+  private readonly pulseTracers: PulseTracer[] = [];
   private readonly steamPuffs: SteamPuff[] = [];
   private readonly waterDrips: WaterDrip[] = [];
   private readonly buoyPivots: { group: THREE.Group; phase: number }[] = [];
@@ -163,6 +194,8 @@ export class BackroomsWorld {
   private waterCupLight: THREE.PointLight | null = null;
   private redBullLight: THREE.PointLight | null = null;
   private bandageLight: THREE.PointLight | null = null;
+  private batteryLight: THREE.PointLight | null = null;
+  private ammoLight: THREE.PointLight | null = null;
 
   private sharedSparkGeo: THREE.OctahedronGeometry | null = null;
   private readonly sharedSparkMats = new Map<number, THREE.MeshBasicMaterial>();
@@ -175,12 +208,6 @@ export class BackroomsWorld {
 
   private sandPoints: THREE.Points | null = null;
   private sandPositions: Float32Array | null = null;
-
-  private apparitionMesh: THREE.Mesh | null = null;
-  private apparitionMat: THREE.MeshBasicMaterial | null = null;
-  private apparitionActive = false;
-  private apparitionUntil = 0;
-  private nextApparitionAt = 9.0;
 
   private arcFlashLight: THREE.PointLight | null = null;
   private nextArcFlashAt = 4.0;
@@ -208,12 +235,13 @@ export class BackroomsWorld {
     this.buildFurniture();
     this.buildWallPaintings();
     this.buildWallMarkings();
-    this.buildApparition();
     this.buildCollectibles();
     this.buildSpecialCollectibles();
     this.buildWaterCups();
     this.buildRedBulls();
     this.buildBandages();
+    this.buildBatteries();
+    this.buildAmmos();
     this.buildPuzzleTerminals();
     this.buildPuzzleClueBoards();
     this.buildExitDoor();
@@ -1542,10 +1570,13 @@ export class BackroomsWorld {
       group.rotation.z = wp.tilt;
       this.root.add(group);
 
+      const featuredEntry = NEW_FEATURED_IMAGES.find((f) => f.imageUrl === wp.imageUrl);
       const discoveryEntry: WallPaintingInstance = {
         id: index,
         position: new THREE.Vector3(baseX, wp.heightOffset, baseZ),
         normal: new THREE.Vector3(wp.nx, 0, wp.nz),
+        imageUrl: wp.imageUrl,
+        titleAr: featuredEntry?.titleAr ?? 'صورة جدارية',
         discovered: false,
       };
       this.wallPaintings.push(discoveryEntry);
@@ -1769,59 +1800,10 @@ export class BackroomsWorld {
     });
   }
 
-  private buildApparition(): void {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 512;
-    const ctx = canvas.getContext('2d')!;
-    ctx.clearRect(0, 0, 256, 512);
-
-    const grad = ctx.createRadialGradient(128, 220, 18, 128, 256, 170);
-    grad.addColorStop(0, 'rgba(4, 4, 5, 0.96)');
-    grad.addColorStop(0.55, 'rgba(6, 6, 8, 0.72)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 256, 512);
-
-    ctx.fillStyle = 'rgba(5, 5, 7, 0.96)';
-    ctx.beginPath();
-    ctx.ellipse(128, 92, 34, 44, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(84, 146);
-    ctx.lineTo(172, 146);
-    ctx.lineTo(160, 460);
-    ctx.lineTo(96, 460);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = 'rgba(245, 240, 215, 0.85)';
-    ctx.beginPath();
-    ctx.arc(115, 88, 3.2, 0, Math.PI * 2);
-    ctx.arc(141, 88, 3.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    const tex = this.track(new THREE.CanvasTexture(canvas));
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.apparitionMat = this.track(
-      new THREE.MeshBasicMaterial({
-        map: tex,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
-    this.apparitionMesh = new THREE.Mesh(
-      this.track(new THREE.PlaneGeometry(1.1, 2.25)),
-      this.apparitionMat
-    );
-    this.apparitionMesh.visible = false;
-    this.root.add(this.apparitionMesh);
-  }
-
   private buildCollectibles(): void {
-    const auraTex = this.track(createPhotoAuraTexture('#ff3c2e'));
+    const levelCol = LEVEL_COLLECTIBLES[this.maze.levelId];
+    const accentHex = new THREE.Color(levelCol.accentColor).getHex();
+    const auraTex = this.track(createPhotoAuraTexture(levelCol.accentColor));
     const auraMat = this.track(
       new THREE.MeshBasicMaterial({
         map: auraTex,
@@ -1834,9 +1816,9 @@ export class BackroomsWorld {
     const ringGeo = this.track(new THREE.RingGeometry(0.34, 0.45, 24));
     const ringMat = this.track(
       new THREE.MeshBasicMaterial({
-        color: 0xff4638,
+        color: accentHex,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.58,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
@@ -1850,7 +1832,7 @@ export class BackroomsWorld {
       })
     );
 
-    loadMonsterFaceTexture(COLLECTIBLE_IMAGE_URL, 'custom', '#ff3c2e').then((loaded) => {
+    loadMonsterFaceTexture(levelCol.imageUrl, 'custom', levelCol.accentColor).then((loaded) => {
       if (this.disposed) {
         loaded.texture.dispose();
         return;
@@ -1914,8 +1896,9 @@ export class BackroomsWorld {
       });
     });
 
+    const lightHex = new THREE.Color(LEVEL_COLLECTIBLES[this.maze.levelId].accentColor).getHex();
     for (let i = 0; i < 2; i++) {
-      const pl = new THREE.PointLight(0xff4234, 0, 6.0, 1.7);
+      const pl = new THREE.PointLight(lightHex, 0, 6.2, 1.7);
       this.root.add(pl);
       this.pooledCollectibleLights.push(pl);
     }
@@ -2323,6 +2306,150 @@ export class BackroomsWorld {
     this.root.add(this.bandageLight);
   }
 
+  private buildBatteries(): void {
+    const batteryCells = this.maze.batteryCells ?? [];
+    if (batteryCells.length === 0) return;
+
+    const bodyGeo = this.track(new THREE.CylinderGeometry(0.11, 0.11, 0.34, 14));
+    const capGeo = this.track(new THREE.CylinderGeometry(0.112, 0.112, 0.06, 14));
+    const nubGeo = this.track(new THREE.CylinderGeometry(0.045, 0.045, 0.04, 10));
+    const haloGeo = this.track(new THREE.RingGeometry(0.24, 0.34, 20));
+
+    const bodyMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x052e16,
+        emissive: 0x16a34a,
+        emissiveIntensity: 0.5,
+        roughness: 0.35,
+        metalness: 0.45,
+      })
+    );
+    const copperMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.45,
+        roughness: 0.25,
+        metalness: 0.85,
+      })
+    );
+    const haloMat = this.track(
+      new THREE.MeshBasicMaterial({
+        color: 0x22c55e,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+
+    batteryCells.forEach((cell, index) => {
+      const pos = cellToWorld(cell.gx, cell.gz, this.maze.cellSize);
+      const gy = this.getGroundHeightAt(pos.x, pos.z);
+      const group = new THREE.Group();
+      group.position.set(pos.x, gy, pos.z);
+
+      const cellPivot = new THREE.Group();
+      cellPivot.position.set(0, 0.96, 0);
+      cellPivot.rotation.z = 0.2;
+
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      const topCap = new THREE.Mesh(capGeo, copperMat);
+      topCap.position.y = 0.17;
+      const nub = new THREE.Mesh(nubGeo, copperMat);
+      nub.position.y = 0.22;
+      cellPivot.add(body, topCap, nub);
+
+      const floorHalo = new THREE.Mesh(haloGeo, haloMat);
+      floorHalo.rotation.x = -Math.PI / 2;
+      floorHalo.position.y = this.maze.levelId === 5 ? this.waterBaseY + 0.04 : 0.03;
+
+      group.add(cellPivot, floorHalo);
+      this.root.add(group);
+
+      this.batteries.push({
+        id: index,
+        position: new THREE.Vector3(pos.x, gy + 0.96, pos.z),
+        group,
+        cellPivot,
+        collected: false,
+        phaseOffset: index * 1.1,
+      });
+    });
+
+    this.batteryLight = new THREE.PointLight(0x4ade80, 0, 5.8, 1.7);
+    this.root.add(this.batteryLight);
+  }
+
+  private buildAmmos(): void {
+    const ammoCells = this.maze.ammoCells ?? [];
+    if (ammoCells.length === 0) return;
+
+    const coreGeo = this.track(new THREE.CylinderGeometry(0.08, 0.08, 0.36, 12));
+    const frameGeo = this.track(new THREE.BoxGeometry(0.24, 0.28, 0.14));
+    const haloGeo = this.track(new THREE.RingGeometry(0.26, 0.36, 20));
+
+    const coreMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x67e8f9,
+        emissive: 0x06b6d4,
+        emissiveIntensity: 0.95,
+        roughness: 0.2,
+        metalness: 0.5,
+      })
+    );
+    const frameMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.4,
+        metalness: 0.78,
+      })
+    );
+    const haloMat = this.track(
+      new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0.58,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+
+    ammoCells.forEach((cell, index) => {
+      const pos = cellToWorld(cell.gx, cell.gz, this.maze.cellSize);
+      const gy = this.getGroundHeightAt(pos.x, pos.z);
+      const group = new THREE.Group();
+      group.position.set(pos.x, gy, pos.z);
+
+      const cellPivot = new THREE.Group();
+      cellPivot.position.set(0, 1.02, 0);
+      cellPivot.rotation.z = -0.18;
+
+      const core = new THREE.Mesh(coreGeo, coreMat);
+      const frame = new THREE.Mesh(frameGeo, frameMat);
+      cellPivot.add(frame, core);
+
+      const floorHalo = new THREE.Mesh(haloGeo, haloMat);
+      floorHalo.rotation.x = -Math.PI / 2;
+      floorHalo.position.y = this.maze.levelId === 5 ? this.waterBaseY + 0.04 : 0.03;
+
+      group.add(cellPivot, floorHalo);
+      this.root.add(group);
+
+      this.ammos.push({
+        id: index,
+        position: new THREE.Vector3(pos.x, gy + 1.02, pos.z),
+        group,
+        cellPivot,
+        collected: false,
+        phaseOffset: index * 1.4,
+      });
+    });
+
+    this.ammoLight = new THREE.PointLight(0x22d3ee, 0, 6.2, 1.7);
+    this.root.add(this.ammoLight);
+  }
+
   public setCollectibleCollected(idx: number, collected: boolean): void {
     const item = this.collectibles[idx];
     if (!item) return;
@@ -2358,6 +2485,20 @@ export class BackroomsWorld {
     bd.group.visible = !collected;
   }
 
+  public setBatteryCollected(idx: number, collected: boolean): void {
+    const bat = this.batteries[idx];
+    if (!bat) return;
+    bat.collected = collected;
+    bat.group.visible = !collected;
+  }
+
+  public setAmmoCollected(idx: number, collected: boolean): void {
+    const ammo = this.ammos[idx];
+    if (!ammo) return;
+    ammo.collected = collected;
+    ammo.group.visible = !collected;
+  }
+
   private spawnBurst(pos: THREE.Vector3, colorHex: number, count: number, maxLife: number): void {
     if (!this.sharedSparkGeo) return;
     let mat = this.sharedSparkMats.get(colorHex);
@@ -2381,7 +2522,8 @@ export class BackroomsWorld {
   }
 
   public spawnCollectBurst(pos: THREE.Vector3): void {
-    this.spawnBurst(pos, 0xff5a4a, 12, 0.55);
+    const hex = new THREE.Color(LEVEL_COLLECTIBLES[this.maze.levelId].accentColor).getHex();
+    this.spawnBurst(pos, hex, 12, 0.55);
   }
 
   public spawnSpecialBurst(pos: THREE.Vector3): void {
@@ -2406,6 +2548,44 @@ export class BackroomsWorld {
   public spawnBandageBurst(pos: THREE.Vector3): void {
     this.spawnBurst(pos, 0xf4f4f5, 8, 0.55);
     this.spawnBurst(pos, 0xef4444, 8, 0.55);
+  }
+
+  public spawnBatteryBurst(pos: THREE.Vector3): void {
+    this.spawnBurst(pos, 0x22c55e, 10, 0.55);
+    this.spawnBurst(pos, 0xf59e0b, 6, 0.48);
+  }
+
+  public spawnAmmoBurst(pos: THREE.Vector3): void {
+    this.spawnBurst(pos, 0x22d3ee, 12, 0.6);
+    this.spawnBurst(pos, 0xffffff, 5, 0.45);
+  }
+
+  public spawnPulseTracer(start: THREE.Vector3, end: THREE.Vector3, hitMonster: boolean): void {
+    const delta = new THREE.Vector3().subVectors(end, start);
+    const len = delta.length();
+    if (len < 0.05) return;
+
+    const geo = new THREE.CylinderGeometry(hitMonster ? 0.036 : 0.022, hitMonster ? 0.044 : 0.028, len, 6);
+    const mat = new THREE.MeshBasicMaterial({
+      color: hitMonster ? 0x67e8f9 : 0x38bdf8,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(start).addScaledVector(delta, 0.5);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
+    this.root.add(mesh);
+    this.pulseTracers.push({ mesh, mat, geo, life: 0.14, maxLife: 0.14 });
+    if (hitMonster) {
+      this.spawnBurst(end, 0x38bdf8, 8, 0.38);
+    }
+  }
+
+  public spawnMonsterDissolveBurst(pos: THREE.Vector3, colorHex = '#38bdf8'): void {
+    const hex = new THREE.Color(colorHex).getHex();
+    this.spawnBurst(pos, hex, 16, 0.72);
+    this.spawnBurst(pos, 0xe0f2fe, 8, 0.58);
   }
 
   private createArabicSignTexture(
@@ -2454,16 +2634,51 @@ export class BackroomsWorld {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#d6c89e';
-    ctx.font = 'bold 26px Cairo, Tajawal, sans-serif';
+    ctx.font = 'bold 24px Cairo, Tajawal, sans-serif';
     const puzzleLabel =
       clue.puzzleIndex === 0 ? 'دليل اللغز ١' : clue.puzzleIndex === 1 ? 'دليل اللغز ٢' : 'دليل اللغز ٣';
-    ctx.fillText(puzzleLabel, 192, 38);
+    ctx.fillText(puzzleLabel, 192, 34);
+
+    const COLOR_HEX: Record<ColorTokenId, string> = {
+      red: '#ef4444',
+      cyan: '#22d3ee',
+      gold: '#f59e0b',
+      emerald: '#10b981',
+      violet: '#a855f7',
+    };
 
     if (clue.symbolId) {
-      this.drawSymbolOnCanvas(ctx, clue.symbolId, 118, 94, 22, '#38bdf8');
+      this.drawSymbolOnCanvas(ctx, clue.symbolId, 114, 92, 22, '#38bdf8');
       ctx.fillStyle = '#fff5d6';
       ctx.font = 'bold 34px Cairo, Tajawal, sans-serif';
       ctx.fillText(clue.badgeText, 232, 94);
+    } else if (clue.colorId) {
+      const hex = COLOR_HEX[clue.colorId] ?? '#f59e0b';
+      ctx.fillStyle = hex;
+      ctx.beginPath();
+      ctx.arc(82, 92, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = '#fff5d6';
+      ctx.font = 'bold 30px Cairo, Tajawal, sans-serif';
+      ctx.fillText(clue.badgeText, 230, 94);
+    } else if (clue.clockTime) {
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 34px Cairo, Tajawal, sans-serif';
+      ctx.fillText(clue.badgeText, 192, 94);
+    } else if (clue.patternToken) {
+      ctx.fillStyle = '#c084fc';
+      ctx.font = 'bold 36px Cairo, Tajawal, sans-serif';
+      ctx.fillText(clue.badgeText, 192, 94);
+    } else if (clue.logicStatementAr) {
+      ctx.fillStyle = '#a7f3d0';
+      ctx.font = 'bold 17px Cairo, Tajawal, sans-serif';
+      const words = clue.logicStatementAr.split(' ');
+      const midPt = Math.ceil(words.length / 2);
+      ctx.fillText(words.slice(0, midPt).join(' '), 192, 78);
+      ctx.fillText(words.slice(midPt).join(' '), 192, 108);
     } else if (typeof clue.countValue === 'number') {
       const count = clue.countValue;
       const startX = 192 - ((count - 1) * 34) / 2;
@@ -2480,13 +2695,9 @@ export class BackroomsWorld {
       ctx.fillStyle = '#38bdf8';
       ctx.font = 'bold 36px Cairo, Tajawal, sans-serif';
       ctx.fillText(clue.badgeText, 192, 94);
-    } else if (typeof clue.isAnomaly === 'boolean') {
-      ctx.fillStyle = clue.isAnomaly ? '#f87171' : '#86efac';
-      ctx.font = 'bold 34px Cairo, Tajawal, sans-serif';
-      ctx.fillText(clue.badgeText, 192, 94);
     } else {
       ctx.fillStyle = '#fde68a';
-      ctx.font = 'bold 38px Cairo, Tajawal, sans-serif';
+      ctx.font = 'bold 30px Cairo, Tajawal, sans-serif';
       ctx.fillText(clue.badgeText, 192, 94);
     }
 
@@ -2834,9 +3045,7 @@ export class BackroomsWorld {
     dt: number,
     elapsed: number,
     playerPos: THREE.Vector3,
-    onElectricalFlash?: () => void,
-    playerYaw?: number,
-    onApparitionEvent?: (kind: 'appear' | 'vanish', pos: THREE.Vector3) => void
+    onElectricalFlash?: () => void
   ): void {
     // Billboard floating regular collectibles
     const activeCollectibles: { c: CollectibleInstance; d2: number }[] = [];
@@ -2980,6 +3189,62 @@ export class BackroomsWorld {
       }
     }
 
+    // Animate uncollected 3D Batteries
+    let nearestBat: BatteryInstance | null = null;
+    let nearestBatD2 = Infinity;
+    for (const bat of this.batteries) {
+      if (bat.collected) continue;
+      bat.cellPivot.rotation.y = elapsed * 1.7 + bat.phaseOffset;
+      bat.cellPivot.position.y = 0.96 + Math.sin(elapsed * 2.5 + bat.phaseOffset) * 0.1;
+      const dx = bat.position.x - playerPos.x;
+      const dz = bat.position.z - playerPos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < nearestBatD2) {
+        nearestBatD2 = d2;
+        nearestBat = bat;
+      }
+    }
+    if (this.batteryLight) {
+      if (nearestBat) {
+        this.batteryLight.position.set(
+          nearestBat.position.x,
+          nearestBat.group.position.y + nearestBat.cellPivot.position.y,
+          nearestBat.position.z
+        );
+        this.batteryLight.intensity = 1.6 + Math.sin(elapsed * 3.8) * 0.3;
+      } else {
+        this.batteryLight.intensity = 0;
+      }
+    }
+
+    // Animate uncollected 3D Pulse Emitter Ammo Cells
+    let nearestAmmo: AmmoInstance | null = null;
+    let nearestAmmoD2 = Infinity;
+    for (const am of this.ammos) {
+      if (am.collected) continue;
+      am.cellPivot.rotation.y = elapsed * 2.0 + am.phaseOffset;
+      am.cellPivot.position.y = 1.02 + Math.sin(elapsed * 2.8 + am.phaseOffset) * 0.1;
+      const dx = am.position.x - playerPos.x;
+      const dz = am.position.z - playerPos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < nearestAmmoD2) {
+        nearestAmmoD2 = d2;
+        nearestAmmo = am;
+      }
+    }
+    if (this.ammoLight) {
+      if (nearestAmmo) {
+        this.ammoLight.position.set(
+          nearestAmmo.position.x,
+          nearestAmmo.group.position.y + nearestAmmo.cellPivot.position.y,
+          nearestAmmo.position.z
+        );
+        this.ammoLight.intensity = 1.85 + Math.sin(elapsed * 4.2) * 0.35;
+      } else {
+        this.ammoLight.intensity = 0;
+      }
+    }
+
     // Animate Puzzle Terminals
     for (const term of this.puzzleTerminals) {
       term.orbMesh.rotation.y = elapsed * (term.puzzle.solved ? 1.2 : 2.2);
@@ -3032,66 +3297,6 @@ export class BackroomsWorld {
       (this.dustPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     }
 
-    // Unexpected distant corridor apparition sightings
-    if (this.apparitionMesh && this.apparitionMat && typeof playerYaw === 'number') {
-      if (this.apparitionActive) {
-        this.apparitionMesh.lookAt(
-          playerPos.x,
-          this.apparitionMesh.position.y,
-          playerPos.z
-        );
-        const dist = this.apparitionMesh.position.distanceTo(playerPos);
-        const flicker = Math.sin(elapsed * 45) > -0.7 ? 0.88 : 0.15;
-        this.apparitionMat.opacity = flicker;
-        if (elapsed >= this.apparitionUntil || dist < 6.8) {
-          this.apparitionActive = false;
-          this.apparitionMesh.visible = false;
-          this.apparitionMat.opacity = 0;
-          this.nextApparitionAt = elapsed + 16 + Math.random() * 18;
-          onApparitionEvent?.('vanish', this.apparitionMesh.position);
-        }
-      } else if (elapsed >= this.nextApparitionAt) {
-        const fwdX = -Math.sin(playerYaw);
-        const fwdZ = -Math.cos(playerYaw);
-        let spawned = false;
-        for (const tryDist of [16, 13, 19, 10]) {
-          const sx = playerPos.x + fwdX * tryDist + (Math.random() - 0.5) * 1.4;
-          const sz = playerPos.z + fwdZ * tryDist + (Math.random() - 0.5) * 1.4;
-          const gx = Math.floor(sx / this.maze.cellSize);
-          const gz = Math.floor(sz / this.maze.cellSize);
-          if (
-            gx > 0 &&
-            gx < this.maze.width - 1 &&
-            gz > 0 &&
-            gz < this.maze.height - 1 &&
-            this.maze.grid[gz][gx] === 0 &&
-            hasLineOfSight(
-              this.maze.grid,
-              this.maze.width,
-              this.maze.height,
-              this.maze.cellSize,
-              playerPos.x,
-              playerPos.z,
-              sx,
-              sz
-            )
-          ) {
-            this.apparitionMesh.position.set(sx, this.getGroundHeightAt(sx, sz) + 1.15, sz);
-            this.apparitionMesh.visible = true;
-            this.apparitionMat.opacity = 0.85;
-            this.apparitionActive = true;
-            this.apparitionUntil = elapsed + 1.1 + Math.random() * 0.9;
-            onApparitionEvent?.('appear', this.apparitionMesh.position);
-            spawned = true;
-            break;
-          }
-        }
-        if (!spawned) {
-          this.nextApparitionAt = elapsed + 5.5 + Math.random() * 5;
-        }
-      }
-    }
-
     // Animate steam puffs in Level 2
     for (const s of this.steamPuffs) {
       const cycle = ((elapsed * s.speed + s.phase) % 2.2) / 2.2;
@@ -3114,6 +3319,20 @@ export class BackroomsWorld {
         p.vel.y -= 6.5 * dt;
         p.mesh.position.addScaledVector(p.vel, dt);
         p.mesh.scale.setScalar(Math.max(0.01, p.life / p.maxLife));
+      }
+    }
+
+    // Update Pulse Emitter beam tracers
+    for (let i = this.pulseTracers.length - 1; i >= 0; i--) {
+      const tr = this.pulseTracers[i];
+      tr.life -= dt;
+      if (tr.life <= 0) {
+        this.root.remove(tr.mesh);
+        tr.geo.dispose();
+        tr.mat.dispose();
+        this.pulseTracers.splice(i, 1);
+      } else {
+        tr.mat.opacity = 0.92 * (tr.life / tr.maxLife);
       }
     }
 
@@ -3205,6 +3424,12 @@ export class BackroomsWorld {
 
   public dispose(): void {
     this.disposed = true;
+    for (const tr of this.pulseTracers) {
+      this.root.remove(tr.mesh);
+      tr.geo.dispose();
+      tr.mat.dispose();
+    }
+    this.pulseTracers.length = 0;
     this.disposables.forEach((d) => d.dispose());
     this.disposables.length = 0;
   }

@@ -1,5 +1,5 @@
 import { Award, Home, RotateCcw, Skull, Users } from 'lucide-react';
-import { COLLECTIBLE_IMAGE_URL } from '../game/assets/GameAssets';
+import { LEVEL_COLLECTIBLES } from '../game/assets/GameAssets';
 import { RunSummary } from '../game/types';
 import { TOTAL_COLLECTIBLES_ALL_LEVELS } from '../game/world/MazeGenerator';
 import { formatTime } from './GameHud';
@@ -22,6 +22,7 @@ export function EndScreen({
   onMainMenu,
 }: EndScreenProps) {
   const isVictory = mode === 'victory';
+  const levelCollectible = LEVEL_COLLECTIBLES[summary.levelId] ?? LEVEL_COLLECTIBLES[0];
 
   return (
     <div
@@ -83,8 +84,8 @@ export function EndScreen({
             </span>
             <div className="flex items-center gap-2 font-mono-tabular text-lg font-semibold text-[#f7f0d4]">
               <img
-                src={COLLECTIBLE_IMAGE_URL}
-                alt="العنصر"
+                src={levelCollectible.imageUrl}
+                alt={levelCollectible.titleAr}
                 className="w-6 h-6 rounded-sm object-contain bg-[#1a0b09] border border-[#ff5a4a]/45 shrink-0"
               />
               <span dir="ltr">

@@ -104,6 +104,18 @@ export function loadSavedProgress(): SavedProgress | null {
         typeof parsed.bandages === 'number' && Number.isFinite(parsed.bandages)
           ? Math.max(0, Math.min(20, Math.round(parsed.bandages)))
           : 0,
+      battery:
+        typeof parsed.battery === 'number' && Number.isFinite(parsed.battery)
+          ? Math.max(0, Math.min(100, parsed.battery))
+          : 100,
+      ammoInMag:
+        typeof parsed.ammoInMag === 'number' && Number.isFinite(parsed.ammoInMag)
+          ? Math.max(0, Math.min(6, Math.round(parsed.ammoInMag)))
+          : 6,
+      ammoReserve:
+        typeof parsed.ammoReserve === 'number' && Number.isFinite(parsed.ammoReserve)
+          ? Math.max(0, Math.min(18, Math.round(parsed.ammoReserve)))
+          : 6,
       elapsedSeconds:
         typeof parsed.elapsedSeconds === 'number' && parsed.elapsedSeconds >= 0
           ? parsed.elapsedSeconds

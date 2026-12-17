@@ -7,9 +7,12 @@ import {
   Link2,
   Play,
   ShieldAlert,
+  SkipForward,
   UserPlus,
   Users,
   UserX,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -32,6 +35,11 @@ interface MultiplayerModalProps {
   lobby: RoomLobbyState | null;
   initialJoinCode?: string;
   errorMessage: string | null;
+  menuMusicMuted?: boolean;
+  menuMusicTrackIndex?: number;
+  menuMusicTrackCount?: number;
+  onToggleMenuMusic?: () => void;
+  onNextMenuMusicTrack?: () => void;
   onClearError: () => void;
   onClose: () => void;
 }
@@ -64,6 +72,11 @@ export function MultiplayerModal({
   lobby,
   initialJoinCode = '',
   errorMessage,
+  menuMusicMuted = false,
+  menuMusicTrackIndex = 0,
+  menuMusicTrackCount = 2,
+  onToggleMenuMusic,
+  onNextMenuMusicTrack,
   onClearError,
   onClose,
 }: MultiplayerModalProps) {
@@ -191,14 +204,47 @@ export function MultiplayerModal({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="إغلاق"
-            className="p-2 text-[#c4ba99] hover:text-[#fff5cc] rounded-md hover:bg-[#242015] transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {onToggleMenuMusic && (
+              <button
+                type="button"
+                onClick={onToggleMenuMusic}
+                aria-label={menuMusicMuted ? 'تشغيل موسيقى اللوبي' : 'كتم موسيقى اللوبي'}
+                className={`p-2 rounded-md border transition-colors cursor-pointer ${
+                  menuMusicMuted
+                    ? 'bg-[#1a1610] border-[#e6c34c]/20 text-[#9e9474]'
+                    : 'bg-[#221d12] border-[#e6c34c]/45 text-[#fde68a]'
+                }`}
+              >
+                {menuMusicMuted ? (
+                  <VolumeX className="w-4 h-4 text-[#d96256]" />
+                ) : (
+                  <Volume2 className="w-4 h-4 text-[#e6c34c]" />
+                )}
+              </button>
+            )}
+            {onNextMenuMusicTrack && menuMusicTrackCount > 1 && (
+              <button
+                type="button"
+                onClick={onNextMenuMusicTrack}
+                title="تبديل أغنية اللوبي"
+                className="flex items-center gap-1 px-2.5 py-2 rounded-md border border-[#e6c34c]/30 bg-[#1c180f] hover:bg-[#272115] text-xs font-semibold text-[#e6c34c] transition-colors cursor-pointer"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+                <span className="font-mono-tabular" dir="ltr">
+                  {menuMusicTrackIndex + 1}/{menuMusicTrackCount}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="إغلاق"
+              className="p-2 text-[#c4ba99] hover:text-[#fff5cc] rounded-md hover:bg-[#242015] transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}

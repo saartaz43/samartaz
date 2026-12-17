@@ -6,7 +6,10 @@ import {
   Play,
   RotateCw,
   Settings,
+  SkipForward,
   Users,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { SavedProgress } from '../game/types';
 import { LEVEL_CONFIGS } from '../game/world/LevelConfigs';
@@ -17,6 +20,11 @@ interface MainMenuProps {
   savedProgress: SavedProgress | null;
   albumCount: number;
   albumTotal: number;
+  menuMusicMuted: boolean;
+  menuMusicTrackIndex: number;
+  menuMusicTrackCount: number;
+  onToggleMenuMusic: () => void;
+  onNextMenuMusicTrack: () => void;
   onStartGame: () => void;
   onContinueGame: () => void;
   onOpenMultiplayer: () => void;
@@ -31,6 +39,11 @@ export function MainMenu({
   savedProgress,
   albumCount,
   albumTotal,
+  menuMusicMuted,
+  menuMusicTrackIndex,
+  menuMusicTrackCount,
+  onToggleMenuMusic,
+  onNextMenuMusicTrack,
   onStartGame,
   onContinueGame,
   onOpenMultiplayer,
@@ -49,6 +62,40 @@ export function MainMenu({
       className="fixed inset-0 z-20 flex items-center justify-start bg-gradient-to-l from-[#0d0c07]/95 via-[#0d0c07]/78 to-[#0d0c07]/25 px-8 md:px-20"
     >
       <div className="vhs-scanlines fixed inset-0 z-0 opacity-45" />
+
+      <div className="fixed top-5 left-5 z-20 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onToggleMenuMusic}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-md border text-xs font-semibold transition-colors cursor-pointer ${
+            menuMusicMuted
+              ? 'bg-[#1a1610]/90 border-[#e6c34c]/22 text-[#9e9474] hover:text-[#f7f0d4]'
+              : 'bg-[#1f1b10]/95 border-[#e6c34c]/50 text-[#fde68a] hover:bg-[#2a2416]'
+          }`}
+          aria-label={menuMusicMuted ? 'تشغيل موسيقى اللوبي' : 'كتم موسيقى اللوبي'}
+        >
+          {menuMusicMuted ? (
+            <VolumeX className="w-4 h-4 text-[#d96256]" />
+          ) : (
+            <Volume2 className="w-4 h-4 text-[#e6c34c]" />
+          )}
+          <span>{menuMusicMuted ? 'الموسيقى مكتومة' : 'موسيقى اللوبي'}</span>
+        </button>
+
+        {menuMusicTrackCount > 1 && (
+          <button
+            type="button"
+            onClick={onNextMenuMusicTrack}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#e6c34c]/35 bg-[#19150d]/95 hover:bg-[#262014] text-xs font-semibold text-[#e6c34c] transition-colors cursor-pointer"
+            title="تبديل أغنية اللوبي"
+          >
+            <SkipForward className="w-3.5 h-3.5" />
+            <span className="font-mono-tabular" dir="ltr">
+              {menuMusicTrackIndex + 1}/{menuMusicTrackCount}
+            </span>
+          </button>
+        )}
+      </div>
 
       <div className="relative z-10 max-w-xl w-full flex flex-col gap-6 text-right">
         <div className="flex flex-col gap-2">
@@ -161,6 +208,10 @@ export function MainMenu({
           <span>WASD الحركة</span>
           <span aria-hidden="true">·</span>
           <span>الفأرة النظر</span>
+          <span aria-hidden="true">·</span>
+          <span>LMB/V النبض</span>
+          <span aria-hidden="true">·</span>
+          <span>R شحن</span>
           <span aria-hidden="true">·</span>
           <span>Shift الجري</span>
           <span aria-hidden="true">·</span>

@@ -1,9 +1,12 @@
 import {
-  CHASER_IMAGE_POOL,
-  NON_FACE_PUZZLE_IMAGES,
+  MONSTER_ROSTER,
+  NEW_FEATURED_IMAGES,
   SPECIAL_MONSTER_COLLECTIBLES,
+  WALL_POSTER_IMAGES,
+  getPuzzleCluePoolForLevel,
 } from '../assets/GameAssets.ts';
 import type {
+  ColorTokenId,
   GridCoord,
   LevelId,
   LevelPuzzleData,
@@ -20,6 +23,8 @@ export const TOTAL_LEVELS = CONFIG_TOTAL_LEVELS;
 export const TOTAL_COLLECTIBLES_ALL_LEVELS = COLLECTIBLES_PER_LEVEL * TOTAL_LEVELS;
 export const REDBULLS_PER_LEVEL = 2;
 export const BANDAGES_PER_LEVEL = 5;
+export const BATTERIES_PER_LEVEL = 5;
+export const AMMOS_PER_LEVEL = 4;
 
 export interface FurniturePlacement {
   type:
@@ -126,6 +131,8 @@ export interface MazeData {
   almondCupCells: GridCoord[];
   redBullCells: GridCoord[];
   bandageCells: GridCoord[];
+  batteryCells: GridCoord[];
+  ammoCells: GridCoord[];
   monsterSpawns: GridCoord[];
   lightCells: GridCoord[];
   deadLightCells: GridCoord[];
@@ -282,16 +289,16 @@ function carveRecursiveMaze(grid: number[][], braidChance: number, rand: () => n
 }
 
 const LEVEL_PUZZLE_COMBOS: Record<LevelId, [PuzzleKind, PuzzleKind, PuzzleKind]> = {
-  0: ['sequence', 'match', 'tally'],
-  1: ['match', 'cipher', 'sequence'],
-  2: ['tally', 'oddOne', 'sequence'],
-  3: ['cipher', 'match', 'tally'],
-  4: ['oddOne', 'sequence', 'cipher'],
-  5: ['match', 'tally', 'oddOne'],
-  6: ['sequence', 'cipher', 'match'],
-  7: ['oddOne', 'cipher', 'tally'],
-  8: ['tally', 'sequence', 'oddOne'],
-  9: ['cipher', 'oddOne', 'match'],
+  0: ['sequence', 'clock', 'number_sequence'],
+  1: ['match', 'memory', 'color_sequence'],
+  2: ['pattern', 'logic', 'object_arrangement'],
+  3: ['cipher', 'sequence', 'clock'],
+  4: ['number_sequence', 'match', 'memory'],
+  5: ['color_sequence', 'pattern', 'logic'],
+  6: ['object_arrangement', 'cipher', 'sequence'],
+  7: ['clock', 'number_sequence', 'match'],
+  8: ['memory', 'color_sequence', 'pattern'],
+  9: ['logic', 'object_arrangement', 'cipher'],
 };
 
 const CIPHER_CODES_BY_LEVEL: Record<LevelId, string[]> = {
@@ -310,19 +317,26 @@ const CIPHER_CODES_BY_LEVEL: Record<LevelId, string[]> = {
 /**
  * Generates genuinely distinct large level architectures across all 10 maps (Levels 0-9),
  * placing 20 reachable collectibles, 3 far-apart puzzles (30 total across 10 levels),
- * 5 Bandages, optional Special Monster Collectibles, Almond Cups, Red Bulls, and 5 monster spawns.
- * Accepts an optional deterministic seed so multiplayer rooms sync identical geometry cleanly.
+ * 5 Bandages, 5 Flashlight Batteries, 4 Pulse Emitter Ammo Cells, optional Special Monster Collectibles,
+ * Almond Cups, Red Bulls, and 5 randomized monster spawns.
+ * Accepts an optional deterministic seed and active chaser URL set.
  */
 export function generateLevelMaze(
   levelId: LevelId,
   collectedSpecialIds: string[] = [],
-  seed?: number
+  seed?: number,
+  activeChaserImageUrls?: Set<string>
 ): MazeData {
   const effectiveSeed =
     typeof seed === 'number' && Number.isFinite(seed)
       ? Math.floor(seed)
       : Math.floor(Math.random() * 0x7fffffff);
   const rand = mulberry32(effectiveSeed + levelId * 7919);
+
+  const effectiveChaserSet =
+    activeChaserImageUrls && activeChaserImageUrls.size > 0
+      ? activeChaserImageUrls
+      : new Set(MONSTER_ROSTER.slice(levelId * 5, levelId * 5 + 5).map((m) => m.imageUrl));
 
   const cfg = LEVEL_CONFIGS[levelId];
   const { width, height, cellSize, wallHeight } = cfg;
@@ -910,22 +924,31 @@ export function generateLevelMaze(
     }
   }
 
-  // 5 Monster spawns well separated from playerSpawn & each other
-  const monsterPool = farCells.length >= 8 ? farCells : reachableCells.filter((c) => c.dist >= 6);
+  // 5 Monster spawns randomized safely away from playerSpawn (>= 10 steps) & each other
+  const monsterPool = [...(farCells.length >= 10 ? farCells : reachableCells.filter((c) => c.dist >= 7))];
   const monsterSpawns: GridCoord[] = [];
-  const monsterTargets = [
+  const rawTargets = [
     { gx: width - 3, gz: 3 },
     { gx: 3, gz: height - 3 },
     { gx: width - 3, gz: height - 3 },
     { gx: mid, gz: Math.floor(height * 0.3) },
     { gx: Math.floor(width * 0.32), gz: mid },
+    { gx: Math.floor(width * 0.68), gz: mid },
+    { gx: mid, gz: Math.floor(height * 0.72) },
   ];
+  for (let i = rawTargets.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = rawTargets[i];
+    rawTargets[i] = rawTargets[j];
+    rawTargets[j] = tmp;
+  }
+  const monsterTargets = rawTargets.slice(0, 5);
   for (const target of monsterTargets) {
     let best = monsterPool[0] ?? { gx: width - 3, gz: height - 3, dist: 10 };
     let bestD = Infinity;
     for (const c of monsterPool) {
       if (monsterSpawns.some((m) => Math.abs(m.gx - c.gx) + Math.abs(m.gz - c.gz) < 6)) continue;
-      const d = Math.hypot(c.gx - target.gx, c.gz - target.gz);
+      const d = Math.hypot(c.gx - target.gx, c.gz - target.gz) + rand() * 3.2;
       if (d < bestD) {
         bestD = d;
         best = c;
@@ -1001,6 +1024,46 @@ export function generateLevelMaze(
     if (bandageCells.length >= BANDAGES_PER_LEVEL) break;
     if (!usedKey.has(`${c.gx},${c.gz}`)) {
       bandageCells.push({ gx: c.gx, gz: c.gz });
+      usedKey.add(`${c.gx},${c.gz}`);
+    }
+  }
+
+  // Place 5 Flashlight Batteries per level
+  const batteryCells: GridCoord[] = [];
+  const batteryCandidates = reachableCells
+    .filter((c) => c.dist >= 3 && !usedKey.has(`${c.gx},${c.gz}`))
+    .sort(() => rand() - 0.5);
+  for (const c of batteryCandidates) {
+    if (batteryCells.length >= BATTERIES_PER_LEVEL) break;
+    if (!batteryCells.some((b) => Math.abs(b.gx - c.gx) + Math.abs(b.gz - c.gz) < 6)) {
+      batteryCells.push({ gx: c.gx, gz: c.gz });
+      usedKey.add(`${c.gx},${c.gz}`);
+    }
+  }
+  for (const c of batteryCandidates) {
+    if (batteryCells.length >= BATTERIES_PER_LEVEL) break;
+    if (!usedKey.has(`${c.gx},${c.gz}`)) {
+      batteryCells.push({ gx: c.gx, gz: c.gz });
+      usedKey.add(`${c.gx},${c.gz}`);
+    }
+  }
+
+  // Place 4 Pulse Emitter Ammo Cells per level (scarce!)
+  const ammoCells: GridCoord[] = [];
+  const ammoCandidates = reachableCells
+    .filter((c) => c.dist >= 5 && !usedKey.has(`${c.gx},${c.gz}`))
+    .sort(() => rand() - 0.5);
+  for (const c of ammoCandidates) {
+    if (ammoCells.length >= AMMOS_PER_LEVEL) break;
+    if (!ammoCells.some((a) => Math.abs(a.gx - c.gx) + Math.abs(a.gz - c.gz) < 7)) {
+      ammoCells.push({ gx: c.gx, gz: c.gz });
+      usedKey.add(`${c.gx},${c.gz}`);
+    }
+  }
+  for (const c of ammoCandidates) {
+    if (ammoCells.length >= AMMOS_PER_LEVEL) break;
+    if (!usedKey.has(`${c.gx},${c.gz}`)) {
+      ammoCells.push({ gx: c.gx, gz: c.gz });
       usedKey.add(`${c.gx},${c.gz}`);
     }
   }
@@ -1353,7 +1416,6 @@ export function generateLevelMaze(
       return sb - sa;
     });
 
-  // Build 3 distinct spread-out image puzzles (30 total across 10 maps) using NON_FACE_PUZZLE_IMAGES
   const usedPosterFaceKeys = new Set<string>(sconceFaceKeys);
   const shuffleLocal = <T,>(arr: T[]): T[] => {
     const copy = [...arr];
@@ -1390,6 +1452,8 @@ export function generateLevelMaze(
     return picked;
   };
 
+  // Build 30 completely unique spread-out puzzles (3 per level × 10 levels) across all 10 PuzzleKinds
+  const clueImagePool = getPuzzleCluePoolForLevel(effectiveChaserSet);
   const AR_NUMS = ['١', '٢', '٣', '٤'];
   const SYMBOL_DEFS: { id: PuzzleSymbolId; labelAr: string }[] = [
     { id: 'triangle', labelAr: 'مثلث' },
@@ -1397,8 +1461,49 @@ export function generateLevelMaze(
     { id: 'crescent', labelAr: 'هلال' },
     { id: 'key', labelAr: 'مفتاح' },
   ];
+  const COLOR_DEFS: { id: ColorTokenId; labelAr: string; hex: string }[] = [
+    { id: 'red', labelAr: 'أحمر', hex: '#ef4444' },
+    { id: 'cyan', labelAr: 'سماوي', hex: '#22d3ee' },
+    { id: 'gold', labelAr: 'ذهبي', hex: '#f59e0b' },
+    { id: 'emerald', labelAr: 'زمردي', hex: '#10b981' },
+    { id: 'violet', labelAr: 'بنفسجي', hex: '#a855f7' },
+  ];
   const PUZZLE_COLORS = ['#f59e0b', '#38bdf8', '#a855f7'];
   const combo = LEVEL_PUZZLE_COMBOS[levelId];
+  const usedPuzzleImagesInLevel = new Set<string>();
+
+  const pickDistinctClueImages = (count: number): PuzzleClueImage[] => {
+    const unusedFirst = shuffleLocal(clueImagePool.filter((i) => !usedPuzzleImagesInLevel.has(i.imageUrl)));
+    const fallbackPool = shuffleLocal(clueImagePool);
+    const chosen: PuzzleClueImage[] = [];
+    for (const item of [...unusedFirst, ...fallbackPool]) {
+      if (chosen.length >= count) break;
+      if (!chosen.some((c) => c.imageUrl === item.imageUrl)) {
+        chosen.push(item);
+        usedPuzzleImagesInLevel.add(item.imageUrl);
+      }
+    }
+    return chosen;
+  };
+
+  const makeCluePos = (station: GridCoord) => {
+    const wf = pickClueWallFace(station);
+    return {
+      wx: wf ? wf.wx : station.gx,
+      wz: wf ? wf.wz : station.gz,
+      nx: wf ? wf.nx : 0,
+      nz: wf ? wf.nz : 1,
+      floorX: wf ? wf.floorX : station.gx,
+      floorZ: wf ? wf.floorZ : station.gz,
+    };
+  };
+
+  const formatTime = (totalMins: number): string => {
+    const mNorm = ((totalMins % 720) + 720) % 720;
+    const h = Math.floor(mNorm / 60) || 12;
+    const m = mNorm % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  };
 
   const puzzles: LevelPuzzleData[] = combo.map((kind, pIdx) => {
     const station = puzzleStations[pIdx] ?? { gx: 6 + pIdx * 5, gz: 6 + pIdx * 5 };
@@ -1406,35 +1511,28 @@ export function generateLevelMaze(
     const accentColor = PUZZLE_COLORS[pIdx % PUZZLE_COLORS.length];
 
     if (kind === 'sequence') {
-      const imgs = shuffleLocal(NON_FACE_PUZZLE_IMAGES);
+      const seqTitles = ['تسلسل المشاهد', 'مسار الكاميرات', 'سجل الممر المفقود'];
+      const imgs = pickDistinctClueImages(4);
       const chosen3 = imgs.slice(0, 3);
-      const decoy = imgs[3] ?? imgs[0];
+      const decoy = imgs[3] ?? chosen3[0];
       const optionsImages: PuzzleClueImage[] = shuffleLocal([...chosen3, decoy]);
-      const clues: PuzzleCluePlacement[] = chosen3.map((img, slot) => {
-        const wf = pickClueWallFace(station);
-        return {
-          id: `lvl${levelId}_p${pIdx}_c${slot}`,
-          puzzleIndex: pIdx,
-          clueSlot: slot,
-          titleAr: img.titleAr,
-          imageUrl: img.imageUrl,
-          badgeText: `الخطوة ${AR_NUMS[slot]}`,
-          wx: wf ? wf.wx : station.gx,
-          wz: wf ? wf.wz : station.gz,
-          nx: wf ? wf.nx : 0,
-          nz: wf ? wf.nz : 1,
-          floorX: wf ? wf.floorX : station.gx,
-          floorZ: wf ? wf.floorZ : station.gz,
-          discovered: false,
-        };
-      });
+      const clues: PuzzleCluePlacement[] = chosen3.map((img, slot) => ({
+        id: `lvl${levelId}_p${pIdx}_c${slot}`,
+        puzzleIndex: pIdx,
+        clueSlot: slot,
+        titleAr: img.titleAr,
+        imageUrl: img.imageUrl,
+        badgeText: `الخطوة ${AR_NUMS[slot]}`,
+        ...makeCluePos(station),
+        discovered: false,
+      }));
       return {
         index: pIdx,
         kind: 'sequence',
-        titleAr: `لغز ${sectorNum} — تسلسل المشاهد`,
+        titleAr: `لغز ${sectorNum} — ${seqTitles[levelId % 3]}`,
         instructionAr:
-          'ابحث عن اللوحات المرقّمة الثلاث على الجدران القريبة من هذه المحطة، ثم اختر الصور بنفس الترتيب (١ ثم ٢ ثم ٣).',
-        hintAr: 'كل لوحة دليل قريبة تحمل رقم الخطوة أعلى الصورة.',
+          'تفحّص اللوحات المرقّمة الثلاث على الجدران القريبة ثم رتّب المشاهد بنفس التسلسل (١ ثم ٢ ثم ٣).',
+        hintAr: 'كل لوحة دليل قريبة تحمل رقم الخطوة بوضوح.',
         gx: station.gx,
         gz: station.gz,
         accentColor,
@@ -1442,17 +1540,145 @@ export function generateLevelMaze(
         optionsImages,
         correctSequenceUrls: chosen3.map((c) => c.imageUrl),
         matchTargets: [],
-        tallyTargets: [],
+        solved: false,
+      };
+    }
+
+    if (kind === 'clock') {
+      const startHour = 1 + ((levelId * 2 + pIdx) % 6);
+      const startMin = (levelId % 2) * 15;
+      const stepMins = levelId === 0 ? 75 : levelId === 3 ? 105 : 135;
+      const baseMins = startHour * 60 + startMin;
+      const clueTimes = [
+        formatTime(baseMins),
+        formatTime(baseMins + stepMins),
+        formatTime(baseMins + stepMins * 2),
+      ];
+      const correctAnswer = formatTime(baseMins + stepMins * 3);
+      const distractors = [
+        formatTime(baseMins + stepMins * 3 + 30),
+        formatTime(baseMins + stepMins * 3 - 45),
+        formatTime(baseMins + stepMins * 3 + 90),
+      ];
+      const options = shuffleLocal(Array.from(new Set([correctAnswer, ...distractors])).slice(0, 4));
+      const imgs = pickDistinctClueImages(3);
+      const clues: PuzzleCluePlacement[] = imgs.map((img, slot) => ({
+        id: `lvl${levelId}_p${pIdx}_c${slot}`,
+        puzzleIndex: pIdx,
+        clueSlot: slot,
+        titleAr: img.titleAr,
+        imageUrl: img.imageUrl,
+        clockTime: clueTimes[slot],
+        badgeText: `الساعة ${AR_NUMS[slot]}: ${clueTimes[slot]}`,
+        ...makeCluePos(station),
+        discovered: false,
+      }));
+      const clockTitles = ['ساعة الممر المعلقة', 'توقيت الوردية', 'عقارب الغرفة السرية'];
+      return {
+        index: pIdx,
+        kind: 'clock',
+        titleAr: `لغز ${sectorNum} — ${clockTitles[Math.floor(levelId / 3) % 3]}`,
+        instructionAr:
+          'تتبع التوقيتات الثلاثة في اللوحات القريبة واكتشف مقدار الزيادة الثابت، ثم اختر التوقيت الرابع الصحيح.',
+        hintAr: `الفرق الزمني ثابت بين كل ساعة والتي تليها.`,
+        gx: station.gx,
+        gz: station.gz,
+        accentColor,
+        clues,
+        optionsImages: imgs,
+        correctSequenceUrls: [],
+        matchTargets: [],
+        clockTargets: {
+          clueTimes,
+          questionAr: 'ما التوقيت الرابع في هذا التسلسل الزمني؟',
+          options,
+          correctAnswer,
+        },
+        solved: false,
+      };
+    }
+
+    if (kind === 'number_sequence') {
+      let seq5: number[];
+      let ruleHintAr: string;
+      let questionAr: string;
+      if (levelId === 0) {
+        const start = 3 + Math.floor(rand() * 4);
+        const step = 4 + Math.floor(rand() * 4);
+        seq5 = [start, start + step, start + step * 2, start + step * 3, start + step * 4];
+        ruleHintAr = `الزيادة ثابتة في كل خطوة (+${step}).`;
+        questionAr = 'أكمل المتتالية العددية بإيجاد الرقم الرابع المفقود:';
+      } else if (levelId === 4) {
+        const start = 2 + Math.floor(rand() * 3);
+        const d1 = 3;
+        seq5 = [start, start + d1, start + d1 * 2, start + d1 * 4, start + d1 * 7];
+        // Clean progressive increase: +3, +5, +7, +9
+        const base = 4 + Math.floor(rand() * 4);
+        seq5 = [base, base + 3, base + 8, base + 15, base + 24];
+        ruleHintAr = 'الفرق يزداد بمقدار ٢ في كل انتقال (+٣، +٥، +٧...).';
+        questionAr = 'استنتج الرقم الخامس المفقود في السلسلة المتصاعدة:';
+      } else {
+        const a = 2 + Math.floor(rand() * 3);
+        seq5 = [a, a * 2 + 1, a * 4 + 3, a * 8 + 7, a * 16 + 15];
+        ruleHintAr = 'كل حد يساوي ضعف السابق مضافاً إليه ١.';
+        questionAr = 'ما الرقم الرابع الصحيح لإكمال شيفرة المضاعفة؟';
+      }
+      const missingIdx = levelId === 4 ? 4 : 3;
+      const correctAnswer = seq5[missingIdx];
+      const sequenceDisplay: (number | null)[] = seq5.map((v, idx) => (idx === missingIdx ? null : v));
+      const candidatePool = [
+        correctAnswer - 4,
+        correctAnswer + 2,
+        correctAnswer + 6,
+        correctAnswer - 2,
+        correctAnswer + 5,
+      ].filter((v) => v > 0 && v !== correctAnswer);
+      const options = shuffleLocal([correctAnswer, ...candidatePool.slice(0, 3)]).sort((a, b) => a - b);
+
+      const imgs = pickDistinctClueImages(3);
+      const clueNums = [seq5[0], seq5[1], seq5[2]];
+      const clues: PuzzleCluePlacement[] = imgs.map((img, slot) => ({
+        id: `lvl${levelId}_p${pIdx}_c${slot}`,
+        puzzleIndex: pIdx,
+        clueSlot: slot,
+        titleAr: img.titleAr,
+        imageUrl: img.imageUrl,
+        numberValue: clueNums[slot],
+        badgeText: `الرقم ${AR_NUMS[slot]}: ${clueNums[slot]}`,
+        ...makeCluePos(station),
+        discovered: false,
+      }));
+      const numTitles = ['متتالية الأرقام', 'تصاعد الإحداثيات', 'شيفرة المضاعفة'];
+      return {
+        index: pIdx,
+        kind: 'number_sequence',
+        titleAr: `لغز ${sectorNum} — ${numTitles[levelId === 0 ? 0 : levelId === 4 ? 1 : 2]}`,
+        instructionAr:
+          'ادرس الأرقام المكتوبة على اللوحات الثلاث القريبة لاكتشاف النمط الحسابي، ثم اختر الرقم المفقود.',
+        hintAr: ruleHintAr,
+        gx: station.gx,
+        gz: station.gz,
+        accentColor,
+        clues,
+        optionsImages: imgs,
+        correctSequenceUrls: [],
+        matchTargets: [],
+        numberSeqTargets: {
+          sequenceDisplay,
+          options,
+          correctAnswer,
+          questionAr,
+          ruleHintAr,
+        },
         solved: false,
       };
     }
 
     if (kind === 'match') {
-      const imgs = shuffleLocal(NON_FACE_PUZZLE_IMAGES).slice(0, 3);
+      const imgs = pickDistinctClueImages(3);
       const syms = shuffleLocal(SYMBOL_DEFS).slice(0, 3);
       const clues: PuzzleCluePlacement[] = imgs.map((img, slot) => {
         const sym = syms[slot];
-        const wf = pickClueWallFace(station);
         return {
           id: `lvl${levelId}_p${pIdx}_c${slot}`,
           puzzleIndex: pIdx,
@@ -1461,21 +1687,17 @@ export function generateLevelMaze(
           imageUrl: img.imageUrl,
           symbolId: sym.id,
           badgeText: sym.labelAr,
-          wx: wf ? wf.wx : station.gx,
-          wz: wf ? wf.wz : station.gz,
-          nx: wf ? wf.nx : 0,
-          nz: wf ? wf.nz : 1,
-          floorX: wf ? wf.floorX : station.gx,
-          floorZ: wf ? wf.floorZ : station.gz,
+          ...makeCluePos(station),
           discovered: false,
         };
       });
+      const matchTitles = ['مطابقة الرموز', 'أختام الحماية', 'رموز التحقق'];
       return {
         index: pIdx,
         kind: 'match',
-        titleAr: `لغز ${sectorNum} — مطابقة الرموز`,
+        titleAr: `لغز ${sectorNum} — ${matchTitles[Math.floor(levelId / 3) % 3]}`,
         instructionAr:
-          'تفحّص لوحات الدليل الثلاث في هذا القسم لمعرفة الرمز المرتبط بكل صورة، ثم طابق كل صورة بالرمز الصحيح.',
+          'تفحّص لوحات الدليل الثلاث لمعرفة الرمز المرتبط بكل صورة، ثم طابق كل صورة بالرمز الصحيح.',
         hintAr: 'الرموز المحتملة هي: مثلث، عين، هلال، مفتاح.',
         gx: station.gx,
         gz: station.gz,
@@ -1488,41 +1710,78 @@ export function generateLevelMaze(
           titleAr: img.titleAr,
           expectedSymbol: syms[slot].id,
         })),
-        tallyTargets: [],
         solved: false,
       };
     }
 
-    if (kind === 'tally') {
-      const imgs = shuffleLocal(NON_FACE_PUZZLE_IMAGES).slice(0, 3);
-      const counts = shuffleLocal([1, 2, 3, 4]).slice(0, 3);
+    if (kind === 'memory') {
+      const seqLen = levelId === 8 ? 4 : 3;
+      const picked = pickDistinctClueImages(Math.max(4, seqLen + 1));
+      const seqImgs = picked.slice(0, seqLen);
+      const optionsImages = shuffleLocal(picked.slice(0, 4));
+      const clues: PuzzleCluePlacement[] = seqImgs.slice(0, 3).map((img, slot) => ({
+        id: `lvl${levelId}_p${pIdx}_c${slot}`,
+        puzzleIndex: pIdx,
+        clueSlot: slot,
+        titleAr: img.titleAr,
+        imageUrl: img.imageUrl,
+        badgeText: `الومضة ${AR_NUMS[slot]}`,
+        ...makeCluePos(station),
+        discovered: false,
+      }));
+      const memTitles = ['ذاكرة الأرشيف', 'وميض الكاميرا', 'بصمة الطيف'];
+      return {
+        index: pIdx,
+        kind: 'memory',
+        titleAr: `لغز ${sectorNum} — ${memTitles[levelId === 1 ? 0 : levelId === 4 ? 1 : 2]}`,
+        instructionAr:
+          'راقب تسلسل الصور المضيئة جيداً عند فتح الجهاز، ثم أعد اختيارها بنفس الترتيب بعد اختفائها.',
+        hintAr: 'يمكنك الضغط على زر إعادة العرض لمراجعة التسلسل عند الحاجة.',
+        gx: station.gx,
+        gz: station.gz,
+        accentColor,
+        clues,
+        optionsImages,
+        correctSequenceUrls: seqImgs.map((s) => s.imageUrl),
+        matchTargets: [],
+        memoryTargets: {
+          sequenceUrls: seqImgs.map((s) => s.imageUrl),
+          optionsImages,
+        },
+        solved: false,
+      };
+    }
+
+    if (kind === 'color_sequence') {
+      const seqLen = levelId === 8 ? 4 : 3;
+      const shuffledColors = shuffleLocal(COLOR_DEFS);
+      const correctColors = shuffledColors.slice(0, seqLen).map((c) => c.id);
+      const imgs = pickDistinctClueImages(3);
       const clues: PuzzleCluePlacement[] = imgs.map((img, slot) => {
-        const countValue = counts[slot];
-        const wf = pickClueWallFace(station);
+        const col = COLOR_DEFS.find((c) => c.id === correctColors[slot % correctColors.length])!;
         return {
           id: `lvl${levelId}_p${pIdx}_c${slot}`,
           puzzleIndex: pIdx,
           clueSlot: slot,
           titleAr: img.titleAr,
           imageUrl: img.imageUrl,
-          countValue,
-          badgeText: `الإشارات: ${AR_NUMS[countValue - 1]}`,
-          wx: wf ? wf.wx : station.gx,
-          wz: wf ? wf.wz : station.gz,
-          nx: wf ? wf.nx : 0,
-          nz: wf ? wf.nz : 1,
-          floorX: wf ? wf.floorX : station.gx,
-          floorZ: wf ? wf.floorZ : station.gz,
+          colorId: col.id,
+          badgeText: `اللون ${AR_NUMS[slot]}: ${col.labelAr}`,
+          ...makeCluePos(station),
           discovered: false,
         };
       });
+      const colTitles = ['ترتيب الأضواء', 'أنابيب الطيف', 'شيفرة الألوان'];
       return {
         index: pIdx,
-        kind: 'tally',
-        titleAr: `لغز ${sectorNum} — عدّ الإشارات`,
+        kind: 'color_sequence',
+        titleAr: `لغز ${sectorNum} — ${colTitles[levelId === 1 ? 0 : levelId === 5 ? 1 : 2]}`,
         instructionAr:
-          'احسب عدد النقاط الحمراء المضيئة الظاهرة في كل لوحة دليل قريبة، ثم اختر الرقم الصحيح لكل صورة.',
-        hintAr: 'يتراوح عدد الإشارات بين ١ و ٤ في اللوحات الثلاث.',
+          'اجمع تسلسل الألوان الظاهر على لوحات الدليل الثلاث في هذا الجناح ثم اضغط الألوان بالترتيب الصحيح.',
+        hintAr:
+          seqLen === 4
+            ? 'يتكون التسلسل من ٤ ألوان؛ اللون الرابع يطابق اللون الأول.'
+            : 'انتبه لترتيب الشارات الملونة ١ ثم ٢ ثم ٣.',
         gx: station.gx,
         gz: station.gz,
         accentColor,
@@ -1530,45 +1789,51 @@ export function generateLevelMaze(
         optionsImages: imgs,
         correctSequenceUrls: [],
         matchTargets: [],
-        tallyTargets: imgs.map((img, slot) => ({
-          imageUrl: img.imageUrl,
-          titleAr: img.titleAr,
-          expectedCount: counts[slot],
-        })),
+        colorSeqTargets: {
+          correctColors:
+            seqLen === 4 ? [correctColors[0], correctColors[1], correctColors[2], correctColors[0]] : correctColors,
+          palette: COLOR_DEFS,
+        },
         solved: false,
       };
     }
 
-    if (kind === 'cipher') {
-      const imgs = shuffleLocal(NON_FACE_PUZZLE_IMAGES).slice(0, 3);
-      const digitPool = shuffleLocal(CIPHER_CODES_BY_LEVEL[levelId]).slice(0, 3);
-      const clues: PuzzleCluePlacement[] = imgs.map((img, slot) => {
-        const codeDigit = digitPool[slot];
-        const wf = pickClueWallFace(station);
-        return {
-          id: `lvl${levelId}_p${pIdx}_c${slot}`,
-          puzzleIndex: pIdx,
-          clueSlot: slot,
-          titleAr: img.titleAr,
-          imageUrl: img.imageUrl,
-          cipherDigit: codeDigit,
-          badgeText: `الخانة ${AR_NUMS[slot]}: ${codeDigit}`,
-          wx: wf ? wf.wx : station.gx,
-          wz: wf ? wf.wz : station.gz,
-          nx: wf ? wf.nx : 0,
-          nz: wf ? wf.nz : 1,
-          floorX: wf ? wf.floorX : station.gx,
-          floorZ: wf ? wf.floorZ : station.gz,
-          discovered: false,
-        };
-      });
+    if (kind === 'pattern') {
+      const tokenSets = [
+        ['◆', '▲', '●'],
+        ['★', '☾', '✦'],
+        ['◈', '■', '⬟'],
+      ];
+      const setIdx = levelId === 2 ? 0 : levelId === 5 ? 1 : 2;
+      const t = shuffleLocal(tokenSets[setIdx]);
+      const rows = [
+        [t[0], t[1], t[2]],
+        [t[1], t[2], t[0]],
+        [t[2], t[0], '?'],
+      ];
+      const correctAnswer = t[1];
+      const extraDistractor = setIdx === 0 ? '★' : '●';
+      const options = shuffleLocal([...t, extraDistractor]);
+      const imgs = pickDistinctClueImages(3);
+      const clues: PuzzleCluePlacement[] = imgs.map((img, slot) => ({
+        id: `lvl${levelId}_p${pIdx}_c${slot}`,
+        puzzleIndex: pIdx,
+        clueSlot: slot,
+        titleAr: img.titleAr,
+        imageUrl: img.imageUrl,
+        patternToken: t[slot],
+        badgeText: `الرمز ${AR_NUMS[slot]}: ${t[slot]}`,
+        ...makeCluePos(station),
+        discovered: false,
+      }));
+      const patTitles = ['مصفوفة الأشكال', 'أنماط الأنابيب', 'هندسة الفراغ'];
       return {
         index: pIdx,
-        kind: 'cipher',
-        titleAr: `لغز ${sectorNum} — فك الشيفرة الرقمية`,
+        kind: 'pattern',
+        titleAr: `لغز ${sectorNum} — ${patTitles[setIdx]}`,
         instructionAr:
-          'اجمع الأرقام السرية المطبوعة على لوحات الدليل الثلاث في هذا الجناح وأدخل الرقم الصحيح لكل مشهد.',
-        hintAr: 'كل لوحة تحمل رقم الخانة السرية بوضوح أسفل الصورة.',
+          'تتكرر الرموز الثلاثة في كل صف وعمود دون تكرار داخل نفس السطر. ما الرمز المفقود مكان علامة الاستفهام؟',
+        hintAr: 'كل صف يحتوي على الرموز الثلاثة مرة واحدة فقط.',
         gx: station.gx,
         gz: station.gz,
         accentColor,
@@ -1576,46 +1841,200 @@ export function generateLevelMaze(
         optionsImages: imgs,
         correctSequenceUrls: [],
         matchTargets: [],
-        tallyTargets: [],
-        cipherTargets: imgs.map((img, slot) => ({
-          imageUrl: img.imageUrl,
-          titleAr: img.titleAr,
-          codeDigit: digitPool[slot],
-        })),
+        patternTargets: {
+          rows,
+          options,
+          correctAnswer,
+          questionAr: 'اختر الرمز الذي يكمل المربع المفقود (?) في الشبكة:',
+        },
         solved: false,
       };
     }
 
-    // kind === 'oddOne': pick the anomalous clue image marked as tampered/corrupted
-    const imgs = shuffleLocal(NON_FACE_PUZZLE_IMAGES).slice(0, 3);
-    const anomalySlot = Math.floor(rand() * 3);
+    if (kind === 'logic') {
+      const logicSets = [
+        {
+          title: 'استنتاج الممرات',
+          statementsAr: [
+            'الصمام الأزرق أقدم من الصمام الأحمر.',
+            'الصمام الأخضر ليس الأقدم ولم يتعطل أولاً.',
+            'الصمام الأحمر تعطل مباشرة بعد الصمام الذي يحمل الرقم الأوسط.',
+          ],
+          questionAr: 'أي صمام تعطل أولاً في محطة الأنابيب؟',
+          options: [
+            { id: 'blue', labelAr: 'الصمام الأزرق' },
+            { id: 'red', labelAr: 'الصمام الأحمر' },
+            { id: 'green', labelAr: 'الصمام الأخضر' },
+            { id: 'yellow', labelAr: 'الصمام الأصفر' },
+          ],
+          correctOptionId: 'blue',
+          hintAr: 'أول صمام يجب أن يكون أقدم من الأحمر وليس الأخضر.',
+        },
+        {
+          title: 'شاهد الغرفة المغلقة',
+          statementsAr: [
+            'المفتاح الذهبي لا يفتح باب الغواصة.',
+            'باب الخزان الرئيسي يحتاج مفتاحاً غير الفضي وغير الذهبي.',
+            'المفتاح النحاسي مخصص فقط للخزان الرئيسي.',
+          ],
+          questionAr: 'ما المفتاح الصحيح لفتح بوابة الخزان الرئيسي؟',
+          options: [
+            { id: 'gold', labelAr: 'المفتاح الذهبي' },
+            { id: 'silver', labelAr: 'المفتاح الفضي' },
+            { id: 'copper', labelAr: 'المفتاح النحاسي' },
+            { id: 'iron', labelAr: 'المفتاح الحديدي' },
+          ],
+          correctOptionId: 'copper',
+          hintAr: 'الدليل الثالث يحدد المفتاح بدقة تامة.',
+        },
+        {
+          title: 'لغز شهود العتبة',
+          statementsAr: [
+            'المسلّة الشمالية تضيء فقط بعد انطفاء المسلّة الشرقية.',
+            'المسلّة الغربية لا تعمل أثناء سطوع القمر الأحمر.',
+            'أثناء العبور الأخير كان القمر الأحمر ساطعاً وانطفأت المسلّة الشرقية أولاً.',
+          ],
+          questionAr: 'أي مسلّة كانت المضيئة والصحيحة للعبور؟',
+          options: [
+            { id: 'north', labelAr: 'المسلّة الشمالية' },
+            { id: 'east', labelAr: 'المسلّة الشرقية' },
+            { id: 'west', labelAr: 'المسلّة الغربية' },
+            { id: 'south', labelAr: 'المسلّة الجنوبية' },
+          ],
+          correctOptionId: 'north',
+          hintAr: 'انطفاء الشرقية هو شرط إضاءة المسلّة الشمالية.',
+        },
+      ];
+      const setIdx = levelId === 2 ? 0 : levelId === 5 ? 1 : 2;
+      const spec = logicSets[setIdx];
+      const imgs = pickDistinctClueImages(3);
+      const clues: PuzzleCluePlacement[] = imgs.map((img, slot) => ({
+        id: `lvl${levelId}_p${pIdx}_c${slot}`,
+        puzzleIndex: pIdx,
+        clueSlot: slot,
+        titleAr: img.titleAr,
+        imageUrl: img.imageUrl,
+        logicStatementAr: spec.statementsAr[slot],
+        badgeText: `استنتاج ${AR_NUMS[slot]}`,
+        ...makeCluePos(station),
+        discovered: false,
+      }));
+      return {
+        index: pIdx,
+        kind: 'logic',
+        titleAr: `لغز ${sectorNum} — ${spec.title}`,
+        instructionAr:
+          'اقرأ المعطيات المنطقية الثلاثة بدقة واستبعد الخيارات المتناقضة للوصول إلى الاستنتاج الصحيح.',
+        hintAr: spec.hintAr,
+        gx: station.gx,
+        gz: station.gz,
+        accentColor,
+        clues,
+        optionsImages: imgs,
+        correctSequenceUrls: [],
+        matchTargets: [],
+        logicTargets: {
+          statementsAr: spec.statementsAr,
+          questionAr: spec.questionAr,
+          options: spec.options,
+          correctOptionId: spec.correctOptionId,
+        },
+        solved: false,
+      };
+    }
+
+    if (kind === 'object_arrangement') {
+      const sets = [
+        {
+          title: 'ترتيب أدوات الصيانة',
+          items: [
+            { id: 'wrench', labelAr: 'مفتاح الصمامات', iconKey: '🔧' },
+            { id: 'gauge', labelAr: 'مقياس الضغط', iconKey: '⏲️' },
+            { id: 'fuse', labelAr: 'المصهر الحراري', iconKey: '⚡' },
+            { id: 'valve', labelAr: 'صمام الإغلاق', iconKey: '⚙️' },
+          ],
+        },
+        {
+          title: 'تجهيز قافلة الصحراء',
+          items: [
+            { id: 'compass', labelAr: 'البوصلة المضيئة', iconKey: '🧭' },
+            { id: 'canteen', labelAr: 'قربة المياه', iconKey: '💧' },
+            { id: 'lantern', labelAr: 'مصباح الغسق', iconKey: '🔦' },
+            { id: 'map', labelAr: 'خريطة الآثار', iconKey: '🗺️' },
+          ],
+        },
+        {
+          title: 'ترتيب أختام العتبة',
+          items: [
+            { id: 'crown', labelAr: 'ختم البداية', iconKey: '👑' },
+            { id: 'shard', labelAr: 'شظية العبور', iconKey: '💎' },
+            { id: 'key', labelAr: 'مفتاح القبو', iconKey: '🗝️' },
+            { id: 'seal', labelAr: 'الختم الأخير', iconKey: '🔮' },
+          ],
+        },
+      ];
+      const setIdx = levelId === 2 ? 0 : levelId === 6 ? 1 : 2;
+      const spec = sets[setIdx];
+      const ordered = shuffleLocal(spec.items);
+      const imgs = pickDistinctClueImages(3);
+      const clues: PuzzleCluePlacement[] = imgs.map((img, slot) => ({
+        id: `lvl${levelId}_p${pIdx}_c${slot}`,
+        puzzleIndex: pIdx,
+        clueSlot: slot,
+        titleAr: img.titleAr,
+        imageUrl: img.imageUrl,
+        objectLabelAr: ordered[slot].labelAr,
+        badgeText: `الترتيب ${AR_NUMS[slot]}: ${ordered[slot].labelAr}`,
+        ...makeCluePos(station),
+        discovered: false,
+      }));
+      return {
+        index: pIdx,
+        kind: 'object_arrangement',
+        titleAr: `لغز ${sectorNum} — ${spec.title}`,
+        instructionAr:
+          'تفحّص لوحات الترتيب القريبة لمعرفة المواضع الثلاثة الأولى، ثم رتّب الأدوات الأربع من ١ إلى ٤.',
+        hintAr: `الأداة الرابعة الأخيرة هي تلقائياً: ${ordered[3].labelAr}.`,
+        gx: station.gx,
+        gz: station.gz,
+        accentColor,
+        clues,
+        optionsImages: imgs,
+        correctSequenceUrls: [],
+        matchTargets: [],
+        objectArrTargets: {
+          items: spec.items,
+          correctOrderIds: ordered.map((o) => o.id),
+        },
+        solved: false,
+      };
+    }
+
+    // kind === 'cipher' (Levels 3, 6, 9)
+    const imgs = pickDistinctClueImages(3);
+    const digitPool = shuffleLocal(CIPHER_CODES_BY_LEVEL[levelId]).slice(0, 3);
     const clues: PuzzleCluePlacement[] = imgs.map((img, slot) => {
-      const isAnom = slot === anomalySlot;
-      const wf = pickClueWallFace(station);
+      const codeDigit = digitPool[slot];
       return {
         id: `lvl${levelId}_p${pIdx}_c${slot}`,
         puzzleIndex: pIdx,
         clueSlot: slot,
         titleAr: img.titleAr,
         imageUrl: img.imageUrl,
-        isAnomaly: isAnom,
-        badgeText: isAnom ? 'شذوذ مكتشف!' : 'سجل سليم',
-        wx: wf ? wf.wx : station.gx,
-        wz: wf ? wf.wz : station.gz,
-        nx: wf ? wf.nx : 0,
-        nz: wf ? wf.nz : 1,
-        floorX: wf ? wf.floorX : station.gx,
-        floorZ: wf ? wf.floorZ : station.gz,
+        cipherDigit: codeDigit,
+        badgeText: `الخانة ${AR_NUMS[slot]}: ${codeDigit}`,
+        ...makeCluePos(station),
         discovered: false,
       };
     });
+    const cipherTitles = ['فك الشيفرة الرقمية', 'رمز القبو السري', 'أرقام البوابة الأخيرة'];
     return {
       index: pIdx,
-      kind: 'oddOne',
-      titleAr: `لغز ${sectorNum} — كشف الدليل المزيف`,
+      kind: 'cipher',
+      titleAr: `لغز ${sectorNum} — ${cipherTitles[levelId === 3 ? 0 : levelId === 6 ? 1 : 2]}`,
       instructionAr:
-        'اثنتان من اللوحات القريبة سليمتان وواحدة فقط تحمل علامة الشذوذ. تفحّص الجدران ثم اختر اللوحة المشبوهة.',
-      hintAr: 'ابحث عن اللوحة التي تحمل ختم (شذوذ مكتشف!) على الجدران المجاورة.',
+        'اجمع الأرقام السرية المطبوعة على لوحات الدليل الثلاث في هذا الجناح وأدخل الرقم الصحيح لكل مشهد.',
+      hintAr: 'كل لوحة تحمل رقم الخانة السرية بوضوح أسفل الصورة.',
       gx: station.gx,
       gz: station.gz,
       accentColor,
@@ -1623,23 +2042,23 @@ export function generateLevelMaze(
       optionsImages: imgs,
       correctSequenceUrls: [],
       matchTargets: [],
-      tallyTargets: [],
-      oddOneTargets: imgs.map((img, slot) => ({
+      cipherTargets: imgs.map((img, slot) => ({
         imageUrl: img.imageUrl,
         titleAr: img.titleAr,
-        isAnomaly: slot === anomalySlot,
-        reasonAr: slot === anomalySlot ? 'شذوذ مكتشف!' : 'سجل سليم',
+        codeDigit: digitPool[slot],
       })),
       solved: false,
     };
   });
 
-  // Wall-mounted posters strictly use CHASER_IMAGE_POOL (balanced budget for smooth FPS on 29-33x33 maps)
-  const posterPool = shuffleLocal(CHASER_IMAGE_POOL);
+  // Wall-mounted posters incorporate ALL 40 featured new images + classic wall art
+  const featuredShuffled = shuffleLocal(NEW_FEATURED_IMAGES.map((e) => e.imageUrl));
+  const extraPosterShuffled = shuffleLocal(WALL_POSTER_IMAGES);
+  const posterPool = [...featuredShuffled, ...extraPosterShuffled];
   const wallPaintings: WallPaintingPlacement[] = [];
   const sectorCounts = new Map<string, number>();
 
-  const targetTotalPosters = levelId === 6 ? 34 : 46;
+  const targetTotalPosters = levelId === 6 ? 42 : 48;
   const maxGiantAllowed = levelId === 6 ? 3 : 6;
   let giantCount = 0;
 
@@ -1689,7 +2108,7 @@ export function generateLevelMaze(
       nz: face.nz,
       floorX: face.floorX,
       floorZ: face.floorZ,
-      imageUrl: posterPool[(levelId * 3 + imgIdx) % posterPool.length],
+      imageUrl: posterPool[imgIdx % posterPool.length],
       variant: pickVariantForLevel(cond, imgIdx),
       sizeTier: effectiveTier,
       condition: cond,
@@ -1848,6 +2267,8 @@ export function generateLevelMaze(
     almondCupCells,
     redBullCells,
     bandageCells,
+    batteryCells,
+    ammoCells,
     monsterSpawns,
     lightCells,
     deadLightCells,

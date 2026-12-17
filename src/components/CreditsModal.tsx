@@ -33,13 +33,19 @@ export function CreditsModal({ onClose }: CreditsModalProps) {
                 <span className="text-[#f7f0d4] font-semibold">الفأرة</span>: تحريك الكاميرا والنظر حولك.
               </li>
               <li>
+                <span className="text-[#f7f0d4] font-semibold">النقر الأيسر / V</span>: إطلاق نبضة ضوئية من جهاز النبض لإبعاد المطاردين مؤقتاً.
+              </li>
+              <li>
+                <span className="text-[#f7f0d4] font-semibold">R</span>: إعادة شحن جهاز النبض الضوئي بخلايا الطاقة الاحتياطية.
+              </li>
+              <li>
                 <span className="text-[#f7f0d4] font-semibold">Shift</span>: الجري السريع مع استهلاك طاقة الجري.
               </li>
               <li>
-                <span className="text-[#f7f0d4] font-semibold">F</span>: تشغيل أو إطفاء المصباح اليدوي لاستكشاف الممرات المظلمة.
+                <span className="text-[#f7f0d4] font-semibold">F</span>: تشغيل أو إطفاء المصباح اليدوي مع مراقبة شحن البطارية.
               </li>
               <li>
-                <span className="text-[#f7f0d4] font-semibold">E</span>: التفاعل مع محطات الألغاز، فتح باب المخرج، جمع العناصر والأدوات، أو الضغط مطولاً لإنقاذ زميل مصاب بالضمادة.
+                <span className="text-[#f7f0d4] font-semibold">E</span>: التفاعل مع محطات الألغاز، فحص اللوحات، فتح باب المخرج، جمع العناصر والبطاريات وخلايا النبض، أو الضغط مطولاً لإنقاذ زميل مصاب بالضمادة.
               </li>
               <li>
                 <span className="text-[#f7f0d4] font-semibold">B</span>: فتح كتاب الوحوش لمشاهدة الصور المكتشفة وموسوعة المطاردين (٥٠ كياناً).
@@ -60,7 +66,9 @@ export function CreditsModal({ onClose }: CreditsModalProps) {
           <div>
             <div className="text-xs font-semibold text-[#e6c34c] mb-1.5">اللعب الجماعي ونصائح البقاء</div>
             <ul className="list-disc pr-5 flex flex-col gap-1">
-              <li>يجوب كل مستوى <span className="text-[#ff8a7a] font-semibold">٥ مطاردين</span> من أصل ٥٠ كياناً فريداً بأساليب ذكاء وأصوات ثلاثية الأبعاد مختلفة.</li>
+              <li>يجوب كل مستوى <span className="text-[#ff8a7a] font-semibold">٥ مطاردين</span> بأساليب ذكاء ستة: السريع، البطيء المدرّع، المتخفي، المجمّد (يجمد الحركة ٣ ثوانٍ)، الكمين، والدورية.</li>
+              <li>استخدم <span className="text-[#38bdf8] font-semibold">جهاز النبض الضوئي</span> بحكمة واجمع <span className="text-[#7dd3fc] font-semibold">خلايا النبض</span> النادرة لإبعاد المطاردين لمدة ١٦ ثانية.</li>
+              <li>احرص على إطفاء الكشاف عند عدم الحاجة واجمع <span className="text-[#fde68a] font-semibold">بطاريات الكشاف</span> في الممرات المظلمة.</li>
               <li>في <span className="text-[#43d984] font-semibold">اللعب مع الأصدقاء</span> يمكنك إنشاء غرفة خاصة حتى ٨ لاعبين ومشاركة رابط الدعوة، والعمل كفريق لحل الألغاز.</li>
               <li>اجمع <span className="text-[#fca5a5] font-semibold">ضمادات الإسعاف</span> داخل الخرائط؛ إذا سقط أحد أصدقائك مصاباً اقترب منه واضغط مطولاً على <span className="text-[#f7f0d4] font-semibold">E</span> لتضميده وإنقاذه قبل نفاد الوقت.</li>
               <li>ابحث عن <span className="text-[#e7c98f] font-semibold">كأس اللوز</span> لاسترجاع طاقتك إلى <span className="text-[#e7c98f] font-semibold">200%</span>، أو عبوة <span className="text-[#60a5fa] font-semibold">ريد بول</span> لرفع طاقتك فوراً إلى <span className="text-[#60a5fa] font-semibold">500%</span>.</li>

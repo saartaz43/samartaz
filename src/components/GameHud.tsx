@@ -1,16 +1,20 @@
 import {
   AlertOctagon,
+  Battery,
+  BatteryWarning,
   BookOpen,
   Cross,
+  Crosshair,
   DoorOpen,
   Droplets,
   Flashlight,
   HeartPulse,
   Lock,
   Puzzle,
+  Snowflake,
   Users,
+  Zap,
 } from 'lucide-react';
-import { COLLECTIBLE_IMAGE_URL } from '../game/assets/GameAssets';
 import { getMissingImageFallbackUrl } from '../game/monsters/FaceTextureFactory';
 import { HudState } from '../game/types';
 import { ExitMinimap } from './ExitMinimap';
@@ -63,8 +67,11 @@ export function GameHud({
       hud.nearbyBandage ||
       hud.nearbyAlmondCup ||
       hud.nearbyRedBull ||
+      hud.nearbyBattery ||
+      hud.nearbyAmmo ||
       hud.nearbyPuzzleIndex !== null ||
-      hud.nearbyExitDoor);
+      hud.nearbyExitDoor ||
+      hud.nearbyPosterTitle !== null);
 
   return (
     <div dir="rtl" className="fixed inset-0 z-10 pointer-events-none">
@@ -90,6 +97,29 @@ export function GameHud({
               'radial-gradient(circle at center, transparent 42%, rgba(145, 18, 14, 0.92) 100%)',
           }}
         />
+      )}
+
+      {/* Icy frost overlay when hit by a Freezing Monster (exact 3s freeze countdown) */}
+      {hud.frozenSecondsLeft > 0 && !hud.jumpscareActive && (
+        <div className="fixed inset-0 z-20 pointer-events-none">
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'radial-gradient(circle at center, rgba(125,211,252,0.08) 38%, rgba(14,116,144,0.68) 100%)',
+              boxShadow: 'inset 0 0 85px rgba(56,189,248,0.55)',
+            }}
+          />
+          <div className="fixed inset-x-0 top-24 flex justify-center px-4">
+            <div className="bg-[#092132]/95 border border-[#38bdf8]/75 rounded-md px-5 py-2.5 flex items-center gap-2.5 shadow-[0_10px_28px_rgba(14,116,144,0.5)]">
+              <Snowflake className="w-5 h-5 text-[#7dd3fc]" />
+              <span className="text-sm font-bold text-[#e0f2fe]">أنت مجمّد!</span>
+              <span className="font-mono-tabular text-base font-bold text-[#ffffff]" dir="ltr">
+                {hud.frozenSecondsLeft.toFixed(1)}s
+              </span>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Cinematic Jumpscare Overlay: huge monster face right in front of the camera */}
@@ -165,15 +195,27 @@ export function GameHud({
       {!hud.jumpscareActive && (
         <div className="absolute top-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 w-max max-w-[94vw]">
           <div className="bg-[#12100a]/92 border border-[#e6c34c]/30 px-4 py-2 rounded-md flex flex-wrap items-center justify-center gap-3 shadow-[0_6px_22px_rgba(0,0,0,0.45)]">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2" title={hud.levelCollectibleTitle}>
               <img
-                src={COLLECTIBLE_IMAGE_URL}
-                alt="العنصر المطلوب"
+                src={hud.levelCollectibleUrl}
+                alt={hud.levelCollectibleTitle}
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (!img.dataset.fallbackApplied) {
+                    img.dataset.fallbackApplied = '1';
+                    img.src = getMissingImageFallbackUrl();
+                  }
+                }}
                 className="w-8 h-8 rounded-sm object-contain bg-[#1a0b09] border border-[#ff5a4a]/55 shrink-0"
               />
-              <span className="font-mono-tabular text-lg font-bold text-[#f7f2dc]" dir="ltr">
-                {hud.itemsCollected} / {hud.totalItems}
-              </span>
+              <div className="flex flex-col leading-tight">
+                <span className="font-mono-tabular text-base font-bold text-[#f7f2dc]" dir="ltr">
+                  {hud.itemsCollected} / {hud.totalItems}
+                </span>
+                <span className="text-[10px] text-[#c9be9a] truncate max-w-[92px]">
+                  {hud.levelCollectibleTitle}
+                </span>
+              </div>
             </div>
 
             <span className="text-[#8e8568]" aria-hidden="true">
@@ -197,6 +239,21 @@ export function GameHud({
               <span>الضمادات</span>
               <span className="font-mono-tabular text-sm text-[#ffffff]" dir="ltr">
                 {hud.bandages}
+              </span>
+            </div>
+
+            <span className="text-[#8e8568]" aria-hidden="true">
+              |
+            </span>
+
+            <div
+              className="flex items-center gap-1.5 text-xs font-semibold text-[#bae6fd]"
+              title="المطاردون المبعدون"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-[#38bdf8]" />
+              <span>المبعدون</span>
+              <span className="font-mono-tabular text-sm text-[#ffffff]" dir="ltr">
+                {hud.monstersDefeated}
               </span>
             </div>
 
@@ -320,6 +377,10 @@ export function GameHud({
                   ? 'border-[#c084fc]/75 text-[#f3e8ff] shadow-[0_0_18px_rgba(192,132,252,0.35)]'
                   : hud.nearbyCollectible
                   ? 'border-[#ff5a4a]/65 text-[#fff1e6] shadow-[0_0_16px_rgba(255,75,60,0.28)]'
+                  : hud.nearbyBattery
+                  ? 'border-[#22c55e]/75 text-[#dcfce7] shadow-[0_0_16px_rgba(34,197,94,0.28)]'
+                  : hud.nearbyAmmo
+                  ? 'border-[#38bdf8]/75 text-[#e0f2fe] shadow-[0_0_16px_rgba(56,189,248,0.28)]'
                   : hud.nearbyBandage
                   ? 'border-[#ef4444]/75 text-[#fee2e2] shadow-[0_0_18px_rgba(239,68,68,0.3)]'
                   : hud.nearbyRedBull
@@ -328,15 +389,21 @@ export function GameHud({
                   ? 'border-[#f3c677]/75 text-[#fff4db] shadow-[0_0_16px_rgba(243,198,119,0.28)]'
                   : hud.nearbyPuzzleIndex !== null
                   ? 'border-[#f59e0b]/75 text-[#fef3c7] shadow-[0_0_18px_rgba(245,158,11,0.35)]'
-                  : hud.exitUnlocked
-                  ? 'border-[#22c55e]/75 text-[#dcfce7] shadow-[0_0_18px_rgba(34,197,94,0.35)]'
-                  : 'border-[#ef4444]/75 text-[#fee2e2] shadow-[0_0_18px_rgba(239,68,68,0.3)]'
+                  : hud.nearbyExitDoor
+                  ? hud.exitUnlocked
+                    ? 'border-[#22c55e]/75 text-[#dcfce7] shadow-[0_0_18px_rgba(34,197,94,0.35)]'
+                    : 'border-[#ef4444]/75 text-[#fee2e2] shadow-[0_0_18px_rgba(239,68,68,0.3)]'
+                  : 'border-[#e6c34c]/65 text-[#fde68a] shadow-[0_0_14px_rgba(230,195,76,0.22)]'
               }`}
             >
               {hud.nearbySpecialCollectible
                 ? 'اضغط [E] لأخذ صورة وحش نادرة'
                 : hud.nearbyCollectible
-                ? 'اضغط [E] لجمع العنصر'
+                ? `اضغط [E] لجمع ${hud.levelCollectibleTitle}`
+                : hud.nearbyBattery
+                ? 'اضغط [E] لأخذ بطارية الكشاف (+48%)'
+                : hud.nearbyAmmo
+                ? 'اضغط [E] لأخذ خلية نبض (+6)'
                 : hud.nearbyBandage
                 ? 'اضغط [E] لأخذ ضمادة إسعاف'
                 : hud.nearbyRedBull
@@ -345,9 +412,11 @@ export function GameHud({
                 ? 'اضغط [E] لشرب كأس اللوز (200%)'
                 : hud.nearbyPuzzleIndex !== null
                 ? `اضغط [E] لفتح محطة اللغز ${hud.nearbyPuzzleIndex + 1}`
-                : hud.exitUnlocked
-                ? 'اضغط [E] للعبور عبر مخرج النجاة'
-                : `مخرج النجاة مقفل — حل الألغاز أولاً (${hud.puzzlesSolved}/${hud.totalPuzzles}) [E]`}
+                : hud.nearbyExitDoor
+                ? hud.exitUnlocked
+                  ? 'اضغط [E] للعبور عبر مخرج النجاة'
+                  : `مخرج النجاة مقفل — حل الألغاز أولاً (${hud.puzzlesSolved}/${hud.totalPuzzles}) [E]`
+                : `اضغط [E] لفحص اللوحة: ${hud.nearbyPosterTitle}`}
             </div>
           )}
         </div>
@@ -366,11 +435,11 @@ export function GameHud({
         </div>
       )}
 
-      {/* Bottom Energy Bar (0-500%) + Flashlight [F] Status */}
+      {/* Bottom Energy Bar (0-500%) + Pulse Emitter + Flashlight Battery [F] */}
       {!hud.jumpscareActive && (
-        <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 w-full max-w-lg px-4">
-          <div className="w-full bg-[#12100a]/90 border border-[#e6c34c]/22 px-4 py-2.5 rounded-md flex items-center gap-4">
-            <div className="flex-1 flex flex-col gap-1">
+        <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 w-full max-w-2xl px-4">
+          <div className="w-full bg-[#12100a]/90 border border-[#e6c34c]/22 px-4 py-2.5 rounded-md flex flex-wrap sm:flex-nowrap items-center gap-3">
+            <div className="flex-1 min-w-[160px] flex flex-col gap-1">
               <div className="flex items-center justify-between text-xs">
                 <span
                   className={`font-medium ${
@@ -433,22 +502,59 @@ export function GameHud({
               </div>
             </div>
 
+            {/* Pulse Emitter Ammo / Reload Badge */}
             <div
               className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs font-semibold shrink-0 ${
-                hud.flashlightOn
+                hud.isReloading
+                  ? 'bg-[#172834] border-[#38bdf8]/65 text-[#bae6fd]'
+                  : hud.ammoInMag === 0 && hud.ammoReserve === 0
+                  ? 'bg-[#281313] border-[#ef4444]/45 text-[#fca5a5]'
+                  : 'bg-[#0f1f2b] border-[#38bdf8]/45 text-[#e0f2fe]'
+              }`}
+              title="جهاز النبض الضوئي (LMB/V إطلاق · R شحن)"
+            >
+              <Zap className="w-3.5 h-3.5 text-[#38bdf8]" />
+              <span>{hud.isReloading ? 'جاري الشحن...' : 'النبض'}</span>
+              {!hud.isReloading && (
+                <span className="font-mono-tabular font-bold text-[#7dd3fc]" dir="ltr">
+                  {hud.ammoInMag}/{hud.ammoReserve}
+                </span>
+              )}
+            </div>
+
+            {/* Flashlight + Battery Percentage */}
+            <div
+              className={`flex items-center gap-2 px-2.5 py-1.5 rounded border text-xs font-semibold shrink-0 ${
+                hud.battery <= 0
+                  ? 'bg-[#261110] border-[#ef4444]/50 text-[#fca5a5]'
+                  : hud.flashlightOn
                   ? 'bg-[#28210f] border-[#e6c34c]/55 text-[#fde68a]'
                   : 'bg-[#17140d] border-[#e6c34c]/18 text-[#8f8566]'
               }`}
             >
               <Flashlight className="w-3.5 h-3.5" />
-              <span>{hud.flashlightOn ? 'مضاء [F]' : 'مطفأ [F]'}</span>
+              <span>
+                {hud.battery <= 0
+                  ? 'فارغة [F]'
+                  : hud.flashlightOn
+                  ? 'مضاء [F]'
+                  : 'مطفأ [F]'}
+              </span>
+              <span className="flex items-center gap-1 font-mono-tabular" dir="ltr">
+                {hud.battery <= 18 ? (
+                  <BatteryWarning className="w-3.5 h-3.5 text-[#ef4444]" />
+                ) : (
+                  <Battery className="w-3.5 h-3.5 text-[#22c55e]" />
+                )}
+                {Math.round(hud.battery)}%
+              </span>
             </div>
           </div>
 
           <div className="text-xs text-[#bdb392]/85 text-center">
             {hud.pointerLockFallback
-              ? 'WASD الحركة · اسحب الفأرة للنظر · Shift الجري · F المصباح · E تفاعل/إنقاذ · B كتاب الوحوش · ESC إيقاف'
-              : 'WASD الحركة · Shift الجري · F المصباح · E تفاعل/إنقاذ · B كتاب الوحوش · ESC إيقاف'}
+              ? 'WASD الحركة · اسحب الفأرة للنظر · LMB/V النبض · R شحن · Shift الجري · F المصباح · E تفاعل/إنقاذ · B كتاب الوحوش · ESC إيقاف'
+              : 'WASD الحركة · LMB/V النبض · R شحن · Shift الجري · F المصباح · E تفاعل/إنقاذ · B كتاب الوحوش · ESC إيقاف'}
           </div>
         </div>
       )}

@@ -21,10 +21,12 @@ interface MonsterBookModalProps {
 }
 
 const BEHAVIOR_LABELS: Record<MonsterAIBehavior, string> = {
-  patroller: 'دؤوب الدوريات',
-  stalker: 'مترصّد صامت',
-  ambusher: 'كمين الظلال',
-  rusher: 'مندفع سريع',
+  fast: 'سريع (مندفع)',
+  slow: 'بطيء (مدرّع)',
+  disappearing: 'متخفٍ (شبح)',
+  freezing: 'مجمّد (صقيع)',
+  ambush: 'كمين (مباغت)',
+  patrolling: 'دورية (طوّاف)',
 };
 
 const VARIANT_LABELS: Record<MonsterVisualVariant, string> = {
@@ -224,10 +226,12 @@ export function MonsterBookModal({ collectedIds, onClose }: MonsterBookModalProp
                   {(
                     [
                       ['all', 'الكل (٥٠)'],
-                      ['stalker', 'مترصّد'],
-                      ['patroller', 'دؤوب'],
-                      ['ambusher', 'كمين'],
-                      ['rusher', 'مندفع'],
+                      ['fast', 'سريع'],
+                      ['slow', 'بطيء'],
+                      ['disappearing', 'متخفٍ'],
+                      ['freezing', 'مجمّد'],
+                      ['ambush', 'كمين'],
+                      ['patrolling', 'دورية'],
                     ] as const
                   ).map(([val, label]) => (
                     <button

@@ -2,6 +2,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import type {
   ClientToServerMessage,
   LevelStartPayload,
+  PuzzleSubmitAnswer,
   RoomLobbyState,
   ServerToClientMessage,
   WorldEventPayload,
@@ -12,7 +13,7 @@ import {
   getSupabaseClient,
   subscribeToSupabaseRoom,
 } from './supabaseClient';
-import type { LevelId, PuzzleSymbolId, RunSummary, SurvivorSkinId } from '../types';
+import type { LevelId, RunSummary, SurvivorSkinId } from '../types';
 
 const SESSION_KEY = 'the_hunt_coop_session_v1';
 
@@ -408,23 +409,29 @@ export class MultiplayerClient {
     this.send({ type: 'player:state', ...state });
   }
 
+  public sendShoot(
+    origin: { x: number; y: number; z: number },
+    dir: { x: number; y: number; z: number }
+  ): void {
+    this.send({
+      type: 'player:shoot',
+      originX: origin.x,
+      originY: origin.y,
+      originZ: origin.z,
+      dirX: dir.x,
+      dirY: dir.y,
+      dirZ: dir.z,
+    });
+  }
+
   public sendPickup(
-    kind: 'item' | 'cup' | 'redbull' | 'bandage' | 'special',
+    kind: 'item' | 'cup' | 'redbull' | 'bandage' | 'battery' | 'ammo' | 'special',
     opts: { index?: number; specialId?: string }
   ): void {
     this.send({ type: 'interact:pickup', kind, ...opts });
   }
 
-  public sendPuzzleSubmit(
-    puzzleIndex: number,
-    answer: {
-      sequence?: string[];
-      matches?: Record<string, PuzzleSymbolId>;
-      tallies?: Record<string, number>;
-      cipher?: Record<string, string>;
-      oddOneUrl?: string;
-    }
-  ): void {
+  public sendPuzzleSubmit(puzzleIndex: number, answer: PuzzleSubmitAnswer): void {
     this.send({ type: 'puzzle:submit', puzzleIndex, ...answer });
   }
 

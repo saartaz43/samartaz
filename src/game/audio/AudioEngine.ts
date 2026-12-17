@@ -1,9 +1,16 @@
 import {
   DEFAULT_COLLECT_AUDIO_URL,
+  IMAGE_SOUND_PROFILE_BY_URL,
+  LEVEL_COLLECTIBLES,
+  MENU_MUSIC_PLAYLIST,
+  MENU_MUSIC_SECOND_URL,
+  MENU_MUSIC_URL,
+  MONSTER_ABILITY_AUDIO_URL,
   OFFICIAL_SOUNDTRACK_URL,
   REDBULL_AUDIO_URL,
 } from '../assets/GameAssets';
-import { MonsterAIBehavior, MonsterFaceStyle } from '../types';
+import type { FeaturedImageSoundId } from '../assets/GameAssets';
+import { LevelId, MonsterAIBehavior, MonsterFaceStyle } from '../types';
 
 /**
  * Procedural Web Audio API sound synthesizer + 3D positional HRTF PannerNode audio engine.
@@ -32,6 +39,8 @@ const FORBIDDEN_MONSTER_AUDIO = new Set([
   REDBULL_AUDIO_URL,
   OFFICIAL_SOUNDTRACK_URL,
   DEFAULT_COLLECT_AUDIO_URL,
+  MENU_MUSIC_URL,
+  MENU_MUSIC_SECOND_URL,
 ]);
 
 export class AudioEngine {
@@ -59,6 +68,16 @@ export class AudioEngine {
   private musicConnectedToCtx = false;
   private musicBroken = false;
   private musicUrl = '';
+
+  // Main Menu & Lobby ONLY music playlist (never plays during gameplay)
+  private menuMusicEl: HTMLAudioElement | null = null;
+  private menuMusicIndex = 0;
+  private menuMusicErrors = new Set<number>();
+  private menuMusicWanted = false;
+  private menuMusicMuted = false;
+  private menuMusicBroken = false;
+  public onMenuMusicTrackChange?: (index: number) => void;
+  private lastFeaturedSoundAt = 0;
 
   private customBuffers = new Map<string, AudioBuffer>();
   private pendingAudioLoads = new Map<string, Promise<AudioBuffer | null>>();
@@ -89,11 +108,128 @@ export class AudioEngine {
       this.masterGain.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.04);
     }
     this.syncDirectMusicElementVolume();
+    this.syncMenuMusicVolume();
   }
 
   public setMusicVolume(vol: number): void {
     this.musicVolume = Math.max(0, Math.min(1, vol));
     this.applyMusicGain(0.08);
+    this.syncMenuMusicVolume();
+  }
+
+  private syncMenuMusicVolume(): void {
+    if (!this.menuMusicEl) return;
+    if (this.menuMusicMuted || !this.menuMusicWanted) {
+      this.menuMusicEl.volume = 0;
+      return;
+    }
+    const v = Math.max(0, Math.min(0.68, this.musicVolume * 0.68 * this.masterVolume));
+    this.menuMusicEl.volume = v;
+  }
+
+  public startMenuMusic(): void {
+    if (typeof document === 'undefined') return;
+    this.menuMusicWanted = true;
+    // Never allow gameplay soundtrack to overlap menu music
+    if (this.musicPlaying) {
+      this.setSoundtrackPlaying(false, 0.15);
+    }
+
+    if (!this.menuMusicEl) {
+      const playlist = MENU_MUSIC_PLAYLIST;
+      const el = new Audio(playlist[this.menuMusicIndex % playlist.length]);
+      el.loop = false;
+      el.preload = 'auto';
+      el.onended = () => {
+        if (!this.menuMusicWanted) return;
+        this.advanceMenuMusicTrack(false);
+      };
+      el.onerror = () => {
+        this.menuMusicErrors.add(this.menuMusicIndex);
+        if (this.menuMusicErrors.size >= playlist.length) {
+          this.menuMusicBroken = true;
+          return;
+        }
+        this.advanceMenuMusicTrack(false);
+      };
+      this.menuMusicEl = el;
+    }
+    this.syncMenuMusicVolume();
+    if (!this.menuMusicMuted && !this.menuMusicBroken && this.menuMusicEl.paused) {
+      this.menuMusicEl.play().catch(() => {});
+    }
+  }
+
+  private advanceMenuMusicTrack(forcePlay: boolean): number {
+    const playlist = MENU_MUSIC_PLAYLIST;
+    if (playlist.length === 0) return 0;
+    this.menuMusicIndex = (this.menuMusicIndex + 1) % playlist.length;
+    if (this.menuMusicEl) {
+      try {
+        this.menuMusicEl.pause();
+        this.menuMusicEl.src = playlist[this.menuMusicIndex];
+        this.menuMusicEl.currentTime = 0;
+        this.menuMusicEl.load();
+      } catch {
+        // ignore
+      }
+      this.syncMenuMusicVolume();
+      if (
+        (forcePlay || this.menuMusicWanted) &&
+        !this.menuMusicMuted &&
+        !this.menuMusicBroken
+      ) {
+        this.menuMusicEl.play().catch(() => {});
+      }
+    }
+    this.onMenuMusicTrackChange?.(this.menuMusicIndex);
+    return this.menuMusicIndex;
+  }
+
+  public nextMenuMusicTrack(): number {
+    if (!this.menuMusicEl) {
+      this.menuMusicIndex = (this.menuMusicIndex + 1) % Math.max(1, MENU_MUSIC_PLAYLIST.length);
+      if (this.menuMusicWanted) {
+        this.startMenuMusic();
+      }
+      return this.menuMusicIndex;
+    }
+    return this.advanceMenuMusicTrack(this.menuMusicWanted);
+  }
+
+  public getMenuMusicTrackIndex(): number {
+    return this.menuMusicIndex;
+  }
+
+  public stopMenuMusic(): void {
+    this.menuMusicWanted = false;
+    if (this.menuMusicEl) {
+      try {
+        this.menuMusicEl.pause();
+        this.menuMusicEl.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public setMenuMusicMuted(muted: boolean): void {
+    this.menuMusicMuted = muted;
+    this.syncMenuMusicVolume();
+    if (!this.menuMusicEl) return;
+    if (muted) {
+      try {
+        this.menuMusicEl.pause();
+      } catch {
+        // ignore
+      }
+    } else if (this.menuMusicWanted && !this.menuMusicBroken && this.menuMusicEl.paused) {
+      this.menuMusicEl.play().catch(() => {});
+    }
+  }
+
+  public isMenuMusicMuted(): boolean {
+    return this.menuMusicMuted;
   }
 
   private getEffectiveMusicGain(): number {
@@ -122,8 +258,10 @@ export class AudioEngine {
 
   /**
    * Starts or resumes the official background soundtrack continuously without restarting between rooms/levels.
+   * Always stops Main Menu music first so they never play simultaneously.
    */
   public startSoundtrack(url: string = OFFICIAL_SOUNDTRACK_URL): void {
+    this.stopMenuMusic();
     this.unlock();
     if (typeof document === 'undefined') return;
 
@@ -206,6 +344,17 @@ export class AudioEngine {
 
   public handleUserGesture(): void {
     this.unlock();
+    if (
+      this.menuMusicWanted &&
+      !this.menuMusicMuted &&
+      !this.musicPlaying &&
+      this.menuMusicEl &&
+      this.menuMusicEl.paused &&
+      !this.menuMusicBroken
+    ) {
+      this.syncMenuMusicVolume();
+      this.menuMusicEl.play().catch(() => {});
+    }
     if (this.musicPlaying && this.musicAudioEl && this.musicAudioEl.paused && !this.musicBroken) {
       this.musicAudioEl.play().catch(() => {});
       this.applyMusicGain(0.35);
@@ -929,62 +1078,339 @@ export class AudioEngine {
   }
 
   /**
-   * Plays Red Bull pickup audio ONLY when collecting a Red Bull can.
+   * Red Bull pickup audio has been completely removed per user request.
+   * Energy boost (500%) and visual particles remain unaffected.
    */
-  public playRedBullCollect(redBullVideoUrl?: string): void {
+  public playRedBullCollect(_redBullVideoUrl?: string): void {
+    // Intentionally silent
+  }
+
+  public playBatteryPickup(): void {
     this.unlock();
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.exponentialRampToValueAtTime(1040, now + 0.14);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
 
-    const snapOsc = this.ctx.createOscillator();
-    snapOsc.type = 'triangle';
-    snapOsc.frequency.setValueAtTime(1850, now);
-    snapOsc.frequency.exponentialRampToValueAtTime(420, now + 0.06);
-    const snapGain = this.ctx.createGain();
-    snapGain.gain.setValueAtTime(0.24, now);
-    snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
-    snapOsc.connect(snapGain);
-    snapGain.connect(this.masterGain);
-    snapOsc.start(now);
-    snapOsc.stop(now + 0.08);
-
-    const sr = this.ctx.sampleRate;
-    const len = Math.floor(sr * 0.42);
-    const buf = this.ctx.createBuffer(1, len, sr);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.35));
-    }
-    const fizz = this.ctx.createBufferSource();
-    fizz.buffer = buf;
-    const hp = this.ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.value = 2600;
-    const fg = this.ctx.createGain();
-    fg.gain.value = 0.16;
-    fizz.connect(hp);
-    hp.connect(fg);
-    fg.connect(this.masterGain);
-    fizz.start(now + 0.03);
-
-    [440, 659.25, 880, 1174.66].forEach((f, idx) => {
+  public playAmmoPickup(): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    [280, 620, 880].forEach((freq, idx) => {
       if (!this.ctx || !this.masterGain) return;
-      const start = now + idx * 0.045;
+      const start = now + idx * 0.04;
       const osc = this.ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, start);
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.001, start);
-      g.gain.linearRampToValueAtTime(0.14, start + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
+      g.gain.setValueAtTime(0.14, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.11);
       osc.connect(g);
       g.connect(this.masterGain);
       osc.start(start);
-      osc.stop(start + 0.38);
+      osc.stop(start + 0.12);
     });
+  }
 
-    if (redBullVideoUrl) {
-      void this.playMediaClip(redBullVideoUrl, 2.2, 3.2, 0.78);
+  public playPulseShot(): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(980, now);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.14);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2400, now);
+    lp.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.17);
+  }
+
+  public playPulseReload(): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    [340, 520, 780].forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const start = now + idx * 0.18;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.11, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.12);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.14);
+    });
+  }
+
+  public playPulseEmpty(): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(180, now);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.09, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.05);
+  }
+
+  public playMonsterHit(defeated: boolean): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const freqs = defeated ? [620, 440, 920] : [540, 360];
+    freqs.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const start = now + idx * 0.045;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, start);
+      osc.frequency.exponentialRampToValueAtTime(defeated ? f * 1.35 : f * 0.72, start + 0.16);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(defeated ? 0.2 : 0.14, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.24);
+    });
+  }
+
+  public playFreezeSting(): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    [1318.5, 1760, 2093].forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const start = now + idx * 0.035;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.65, start + 0.45);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.16, start + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.48);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.5);
+    });
+  }
+
+  public playAmbushSpringSfx(): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(290, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.12);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1100;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.15, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  public playVanishAbilitySfx(distance: number): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain || distance > 11.5) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(680, now);
+    osc.frequency.exponentialRampToValueAtTime(160, now + 0.28);
+    const g = this.ctx.createGain();
+    const vol = Math.max(0.04, (1 - distance / 12) * 0.14);
+    g.gain.setValueAtTime(vol, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.32);
+    if (distance <= 8.0 && this.activeVoice === null) {
+      void this.playMediaClip(MONSTER_ABILITY_AUDIO_URL, 0.2, 1.4, 0.35);
+    }
+  }
+
+  public playLevelCollectiblePickup(levelId: LevelId, customAudioUrl?: string): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    if (levelId === 0 && customAudioUrl && customAudioUrl !== REDBULL_AUDIO_URL) {
+      this.playCollectiblePickup(customAudioUrl);
+      return;
+    }
+    if (levelId === 0) {
+      this.playCollectiblePickup(DEFAULT_COLLECT_AUDIO_URL);
+      return;
+    }
+    const def = LEVEL_COLLECTIBLES[levelId];
+    const now = this.ctx.currentTime;
+    const chords: Record<string, { type: OscillatorType; notes: number[] }> = {
+      collect_metallic: { type: 'triangle', notes: [587.33, 880, 1174.66] },
+      collect_pipe_ping: { type: 'sine', notes: [523.25, 783.99, 1046.5] },
+      collect_spark_zap: { type: 'sawtooth', notes: [740, 1108.73, 1480] },
+      collect_paper_lock: { type: 'triangle', notes: [440, 659.25, 987.77] },
+      collect_water_drop: { type: 'sine', notes: [659.25, 987.77, 1318.5] },
+      collect_sand_bell: { type: 'triangle', notes: [493.88, 739.99, 1108.73] },
+      collect_med_beep: { type: 'sine', notes: [880, 1174.66, 1567.98] },
+      collect_cave_echo: { type: 'sine', notes: [392, 587.33, 987.77] },
+      collect_void_pulse: { type: 'triangle', notes: [329.63, 493.88, 830.61] },
+    };
+    const preset = chords[def?.soundId ?? 'collect_metallic'] ?? chords.collect_metallic;
+    preset.notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const start = now + idx * 0.05;
+      const osc = this.ctx.createOscillator();
+      osc.type = preset.type;
+      osc.frequency.setValueAtTime(freq, start);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 2200;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.16, start + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.34);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.36);
+    });
+  }
+
+  /**
+   * Plays a distinct, non-overlapping ambient/discover sound specific to a featured image or puzzle clue.
+   * Never uses the old bear-like growl or wall-gaze trigger.
+   */
+  public playFeaturedImageSound(imageUrl: string): void {
+    this.unlock();
+    if (!this.ctx || !this.masterGain) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastFeaturedSoundAt < 650) return;
+    this.lastFeaturedSoundAt = nowMs;
+
+    const soundId: FeaturedImageSoundId =
+      IMAGE_SOUND_PROFILE_BY_URL[imageUrl] ?? 'chime_glass';
+    const now = this.ctx.currentTime;
+
+    const playTone = (
+      type: OscillatorType,
+      f1: number,
+      f2: number,
+      dur: number,
+      vol = 0.12,
+      delay = 0
+    ) => {
+      if (!this.ctx || !this.masterGain) return;
+      const st = now + delay;
+      const osc = this.ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f1, st);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(40, f2), st + dur);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, st);
+      g.gain.linearRampToValueAtTime(vol, st + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.001, st + dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(st);
+      osc.stop(st + dur + 0.03);
+    };
+
+    switch (soundId) {
+      case 'chime_glass':
+        playTone('sine', 1046.5, 1020, 0.28, 0.12, 0);
+        playTone('sine', 1567.98, 1540, 0.3, 0.09, 0.07);
+        break;
+      case 'whisper_wind':
+        playTone('sine', 340, 260, 0.36, 0.08, 0);
+        break;
+      case 'radio_static':
+        playTone('square', 920, 610, 0.06, 0.07, 0);
+        playTone('sine', 1240, 1240, 0.08, 0.08, 0.07);
+        break;
+      case 'piano_key':
+        playTone('triangle', 523.25, 518, 0.38, 0.13, 0);
+        playTone('triangle', 659.25, 650, 0.35, 0.09, 0.08);
+        break;
+      case 'metallic_echo':
+        playTone('triangle', 420, 380, 0.25, 0.12, 0);
+        playTone('sine', 840, 810, 0.28, 0.07, 0.05);
+        break;
+      case 'tape_click':
+        playTone('square', 640, 210, 0.04, 0.1, 0);
+        playTone('triangle', 440, 310, 0.07, 0.08, 0.06);
+        break;
+      case 'radar_ping':
+        playTone('sine', 1320, 1320, 0.22, 0.11, 0);
+        break;
+      case 'clock_tick':
+        playTone('triangle', 980, 480, 0.045, 0.12, 0);
+        playTone('triangle', 840, 420, 0.045, 0.09, 0.18);
+        break;
+      case 'water_drip':
+        playTone('sine', 740, 1180, 0.14, 0.12, 0);
+        break;
+      case 'fluorescent_hum':
+        playTone('sawtooth', 180, 240, 0.22, 0.05, 0);
+        break;
+      case 'stone_scrape':
+        playTone('triangle', 210, 145, 0.24, 0.1, 0);
+        break;
+      case 'synth_pad':
+        playTone('sine', 392, 440, 0.36, 0.1, 0);
+        playTone('sine', 587.33, 620, 0.36, 0.07, 0.05);
+        break;
+      case 'hospital_monitor':
+        playTone('sine', 1480, 1480, 0.09, 0.1, 0);
+        playTone('sine', 1480, 1480, 0.09, 0.07, 0.16);
+        break;
+      case 'bell_toll':
+        playTone('triangle', 493.88, 488, 0.48, 0.12, 0);
+        break;
+      case 'paper_rustle':
+        playTone('triangle', 680, 490, 0.09, 0.09, 0);
+        playTone('sine', 920, 740, 0.08, 0.06, 0.06);
+        break;
+      case 'crystal_tone':
+        playTone('sine', 1174.66, 1170, 0.3, 0.1, 0);
+        playTone('sine', 1760, 1755, 0.32, 0.07, 0.06);
+        break;
     }
   }
 
@@ -1555,8 +1981,8 @@ export class AudioEngine {
     const panner = this.ctx.createPanner();
     panner.panningModel = 'HRTF';
     panner.distanceModel = 'linear';
-    panner.refDistance = 1.5;
-    panner.maxDistance = 26;
+    panner.refDistance = 1.1;
+    panner.maxDistance = 8.4;
     panner.rolloffFactor = 1.0;
     panner.coneInnerAngle = 360;
     panner.coneOuterAngle = 360;
@@ -1567,7 +1993,7 @@ export class AudioEngine {
     voiceGain.connect(panner);
 
     const fxGain = this.ctx.createGain();
-    fxGain.gain.value = 0.55;
+    fxGain.gain.value = 0.58;
     fxGain.connect(panner);
 
     entry = {
@@ -1581,11 +2007,15 @@ export class AudioEngine {
     return entry;
   }
 
+  /**
+   * Monsters become audible around ~7m and scale louder smoothly as they approach.
+   * Silent past 8.0m.
+   */
   public static computeVoiceGainForDistance(distance: number): number {
-    if (distance >= 17.5) return 0;
-    if (distance <= 2.2) return 1.0;
-    const t = 1 - (distance - 2.2) / (17.5 - 2.2);
-    return Math.max(0, Math.min(1, t * t * 0.72 + t * 0.28));
+    if (distance >= 8.0) return 0;
+    if (distance <= 1.2) return 1.0;
+    const t = 1 - (distance - 1.2) / (8.0 - 1.2);
+    return Math.max(0, Math.min(1, t * t * 0.76 + t * 0.24));
   }
 
   public updateMonsterSpatialAudio(
@@ -1596,7 +2026,7 @@ export class AudioEngine {
     distance: number,
     isMoving: boolean,
     chasing: boolean,
-    behavior: MonsterAIBehavior = 'patroller'
+    behavior: MonsterAIBehavior = 'patrolling'
   ): void {
     if (!this.ctx) return;
     const node = this.getOrCreateMonsterNode(monsterId);
@@ -1614,30 +2044,35 @@ export class AudioEngine {
     const targetVoiceGain = AudioEngine.computeVoiceGainForDistance(distance);
     node.voiceGain.gain.setTargetAtTime(targetVoiceGain, t, 0.06);
 
-    if (isMoving && distance <= 22) {
+    if (isMoving && distance <= 8.2) {
       const baseStep =
-        behavior === 'rusher' ? 0.44 : behavior === 'stalker' ? 0.68 : behavior === 'ambusher' ? 0.62 : 0.56;
-      const stepInterval = chasing ? Math.max(0.24, baseStep * 0.52) : baseStep;
+        behavior === 'fast'
+          ? 0.38
+          : behavior === 'slow'
+          ? 0.74
+          : behavior === 'ambush'
+          ? 0.62
+          : behavior === 'disappearing'
+          ? 0.58
+          : behavior === 'freezing'
+          ? 0.56
+          : 0.54;
+      const stepInterval = chasing ? Math.max(0.22, baseStep * 0.54) : baseStep;
       if (t - node.lastStepAt >= stepInterval) {
         node.lastStepAt = t;
         this.emitSpatialFootstep(node.fxGain, chasing, behavior);
       }
-    }
-
-    if (distance > 16.5 && distance <= 30 && t - node.lastDistantAt >= 7.0 + Math.random() * 6.5) {
-      node.lastDistantAt = t;
-      this.emitDistantEcho(node.fxGain, behavior);
     }
   }
 
   private emitSpatialFootstep(
     targetNode: GainNode,
     chasing: boolean,
-    behavior: MonsterAIBehavior = 'patroller'
+    behavior: MonsterAIBehavior = 'patrolling'
   ): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    const dur = behavior === 'rusher' ? 0.065 : 0.085;
+    const dur = behavior === 'fast' ? 0.055 : behavior === 'slow' ? 0.12 : 0.082;
     const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < ch.length; i++) {
@@ -1649,42 +2084,33 @@ export class AudioEngine {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    const baseFreq = behavior === 'stalker' ? 145 : behavior === 'rusher' ? 260 : 195;
+    const baseFreq =
+      behavior === 'slow'
+        ? 125
+        : behavior === 'fast'
+        ? 290
+        : behavior === 'freezing'
+        ? 310
+        : behavior === 'ambush'
+        ? 155
+        : 200;
     filter.frequency.value = chasing ? baseFreq + 135 : baseFreq;
 
     const g = this.ctx.createGain();
-    const quietMod = behavior === 'stalker' ? 0.72 : behavior === 'rusher' ? 1.15 : 1.0;
-    g.gain.value = (chasing ? 0.4 : 0.21) * quietMod;
+    const quietMod =
+      behavior === 'ambush'
+        ? 0.72
+        : behavior === 'slow'
+        ? 1.24
+        : behavior === 'fast'
+        ? 1.12
+        : 0.96;
+    g.gain.value = (chasing ? 0.38 : 0.2) * quietMod;
 
     src.connect(filter);
     filter.connect(g);
     g.connect(targetNode);
     src.start(now);
-  }
-
-  private emitDistantEcho(targetNode: GainNode, behavior: MonsterAIBehavior = 'patroller'): void {
-    if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    osc.type = behavior === 'ambusher' ? 'sine' : 'triangle';
-    const startFreq =
-      behavior === 'rusher'
-        ? 135 + Math.random() * 45
-        : behavior === 'stalker'
-        ? 78 + Math.random() * 25
-        : 98 + Math.random() * 40;
-    osc.frequency.setValueAtTime(startFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(startFreq * 0.55, now + 0.48);
-
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.18, now + 0.06);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
-
-    osc.connect(g);
-    g.connect(targetNode);
-    osc.start(now);
-    osc.stop(now + 0.54);
   }
 
   public async tryPlayMonsterVoiceClip(
@@ -1695,7 +2121,7 @@ export class AudioEngine {
     pitchRate = 1.0
   ): Promise<boolean> {
     if (!this.ctx || !this.masterGain) return false;
-    if (distance >= 17.5) return false;
+    if (distance >= 8.0) return false;
     if (this.activeVoice !== null) return false;
 
     // Strict guard: never play Red Bull, Official Soundtrack, or Collect clip for any monster!
@@ -1890,6 +2316,16 @@ export class AudioEngine {
 
   public dispose(): void {
     window.clearTimeout(this.musicPauseTimer);
+    this.stopMenuMusic();
+    if (this.menuMusicEl) {
+      try {
+        this.menuMusicEl.removeAttribute('src');
+        this.menuMusicEl.load();
+      } catch {
+        // ignore
+      }
+      this.menuMusicEl = null;
+    }
     this.stopAllMonsterLoops();
     if (this.musicAudioEl) {
       try {

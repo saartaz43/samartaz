@@ -5,6 +5,9 @@ const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _move = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
+const _muzzlePos = new THREE.Vector3();
+const _rayOrigin = new THREE.Vector3();
+const _rayDir = new THREE.Vector3();
 
 export class PlayerController {
   public readonly position = new THREE.Vector3();
@@ -19,6 +22,16 @@ export class PlayerController {
   public movementLocked = false;
   public downedMode = false;
   public flashlightOn = true;
+  public battery = 100;
+
+  public readonly magSize = 6;
+  public ammoInMag = 6;
+  public ammoReserve = 6;
+  private readonly maxReserve = 18;
+  private reloadTimer = 0;
+  private fireCooldown = 0;
+  private recoilTimer = 0;
+  private frozenRemaining = 0;
 
   private readonly radius = 0.42;
   private readonly eyeHeight = 1.65;
@@ -28,6 +41,10 @@ export class PlayerController {
 
   private readonly flashlight: THREE.SpotLight;
   private readonly flashlightFill: THREE.PointLight;
+  private readonly emitterGroup: THREE.Group;
+  private readonly emitterMuzzle: THREE.Object3D;
+  private readonly emitterCoreMat: THREE.MeshStandardMaterial;
+  private readonly emitterDisposables: { dispose: () => void }[] = [];
   private readonly keys: Record<string, boolean> = {};
   private staminaRegenDelay = 0;
   private bobPhase = 0;
@@ -49,6 +66,9 @@ export class PlayerController {
   private onPauseRequested?: () => void;
   private onToggleBookRequested?: () => void;
   private onToggleFlashlightRequested?: (on: boolean) => void;
+  private onShootRequested?: () => void;
+  private onReloadStart?: () => void;
+  private onFlashlightEmpty?: () => void;
   private getSensitivity: () => number;
   private getHeadBob: () => boolean;
   private isPlaying: () => boolean;
@@ -62,6 +82,9 @@ export class PlayerController {
       onPauseRequested?: () => void;
       onToggleBookRequested?: () => void;
       onToggleFlashlightRequested?: (on: boolean) => void;
+      onShootRequested?: () => void;
+      onReloadStart?: () => void;
+      onFlashlightEmpty?: () => void;
       onPointerLockChanged?: (locked: boolean) => void;
       getSettings: () => GameSettings;
       isPlaying: () => boolean;
@@ -86,10 +109,71 @@ export class PlayerController {
     this.flashlightFill.position.set(0, -0.04, -0.35);
     this.camera.add(this.flashlightFill);
 
+    // Defensive sci-fi Pulse Emitter viewmodel attached to camera (non-graphic defense)
+    this.emitterGroup = new THREE.Group();
+    this.emitterGroup.position.set(0.28, -0.24, -0.45);
+    const bodyGeo = new THREE.BoxGeometry(0.075, 0.085, 0.34);
+    const railGeo = new THREE.BoxGeometry(0.048, 0.025, 0.24);
+    const shroudGeo = new THREE.BoxGeometry(0.055, 0.055, 0.14);
+    const coreGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.18, 10);
+    const muzzleGeo = new THREE.TorusGeometry(0.026, 0.007, 8, 16);
+    const gripGeo = new THREE.BoxGeometry(0.046, 0.11, 0.065);
+
+    const chassisMat = new THREE.MeshStandardMaterial({
+      color: 0x1e242d,
+      roughness: 0.42,
+      metalness: 0.65,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.35,
+      metalness: 0.75,
+    });
+    this.emitterCoreMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x22d3ee,
+      emissiveIntensity: 1.55,
+      roughness: 0.2,
+    });
+    this.emitterDisposables.push(
+      bodyGeo,
+      railGeo,
+      shroudGeo,
+      coreGeo,
+      muzzleGeo,
+      gripGeo,
+      chassisMat,
+      trimMat,
+      this.emitterCoreMat
+    );
+
+    const body = new THREE.Mesh(bodyGeo, chassisMat);
+    const rail = new THREE.Mesh(railGeo, trimMat);
+    rail.position.set(0, 0.052, -0.02);
+    const shroud = new THREE.Mesh(shroudGeo, trimMat);
+    shroud.position.set(0, 0.004, -0.2);
+    const core = new THREE.Mesh(coreGeo, this.emitterCoreMat);
+    core.rotation.x = Math.PI / 2;
+    core.position.set(0, 0.015, -0.09);
+    const muzzleRing = new THREE.Mesh(muzzleGeo, this.emitterCoreMat);
+    muzzleRing.position.set(0, 0.005, -0.275);
+    const grip = new THREE.Mesh(gripGeo, chassisMat);
+    grip.position.set(0, -0.075, 0.08);
+    grip.rotation.x = 0.22;
+
+    this.emitterMuzzle = new THREE.Object3D();
+    this.emitterMuzzle.position.set(0, 0.005, -0.29);
+
+    this.emitterGroup.add(body, rail, shroud, core, muzzleRing, grip, this.emitterMuzzle);
+    this.camera.add(this.emitterGroup);
+
     this.onInteractRequested = callbacks.onInteractRequested;
     this.onPauseRequested = callbacks.onPauseRequested;
     this.onToggleBookRequested = callbacks.onToggleBookRequested;
     this.onToggleFlashlightRequested = callbacks.onToggleFlashlightRequested;
+    this.onShootRequested = callbacks.onShootRequested;
+    this.onReloadStart = callbacks.onReloadStart;
+    this.onFlashlightEmpty = callbacks.onFlashlightEmpty;
     this.getSensitivity = () => callbacks.getSettings().mouseSensitivity;
     this.getHeadBob = () => callbacks.getSettings().headBob;
     this.isPlaying = callbacks.isPlaying;
@@ -101,8 +185,16 @@ export class PlayerController {
       if (e.code === 'KeyE' && !e.repeat) {
         this.onInteractRequested?.();
       } else if (e.code === 'KeyF' && !e.repeat) {
+        if (!this.flashlightOn && this.battery <= 0.01) {
+          this.onFlashlightEmpty?.();
+          return;
+        }
         this.setFlashlight(!this.flashlightOn);
         this.onToggleFlashlightRequested?.(this.flashlightOn);
+      } else if (e.code === 'KeyV' && !e.repeat) {
+        this.onShootRequested?.();
+      } else if (e.code === 'KeyR' && !e.repeat) {
+        this.startReload();
       } else if (e.code === 'KeyB' && !e.repeat) {
         this.onToggleBookRequested?.();
       } else if (e.code === 'Escape' && !e.repeat) {
@@ -116,7 +208,12 @@ export class PlayerController {
 
     this.onMouseDownBound = (e: MouseEvent) => {
       if (!this.isPlaying() || this.movementLocked) return;
-      if (e.button === 0) this.isDraggingLook = true;
+      if (e.button === 0) {
+        this.isDraggingLook = true;
+        if (this.pointerLocked) {
+          this.onShootRequested?.();
+        }
+      }
     };
 
     this.onMouseUpBound = () => {
@@ -160,11 +257,132 @@ export class PlayerController {
   }
 
   public setFlashlight(on: boolean): void {
-    this.flashlightOn = on;
-    this.flashlight.visible = on;
-    this.flashlightFill.visible = on;
-    this.flashlight.intensity = on ? 6.8 : 0;
-    this.flashlightFill.intensity = on ? 0.95 : 0;
+    const next = on && this.battery > 0.01;
+    this.flashlightOn = next;
+    this.flashlight.visible = next;
+    this.flashlightFill.visible = next;
+    this.flashlight.intensity = next ? 6.8 : 0;
+    this.flashlightFill.intensity = next ? 0.95 : 0;
+  }
+
+  public addBattery(amount = 48): void {
+    this.battery = Math.min(100, this.battery + amount);
+  }
+
+  public setBattery(val: number): void {
+    this.battery = Math.max(0, Math.min(100, val));
+    if (this.battery <= 0.01 && this.flashlightOn) {
+      this.setFlashlight(false);
+    }
+  }
+
+  public applyFreeze(seconds = 3.0): void {
+    this.frozenRemaining = Math.max(this.frozenRemaining, seconds);
+  }
+
+  public getFrozenSecondsLeft(): number {
+    return this.frozenRemaining;
+  }
+
+  public startReload(): boolean {
+    if (
+      this.downedMode ||
+      this.movementLocked ||
+      this.reloadTimer > 0 ||
+      this.ammoInMag >= this.magSize ||
+      this.ammoReserve <= 0
+    ) {
+      return false;
+    }
+    this.reloadTimer = 1.2;
+    this.onReloadStart?.();
+    return true;
+  }
+
+  public addAmmoCells(amount = 6): void {
+    this.ammoReserve = Math.min(this.maxReserve, this.ammoReserve + amount);
+  }
+
+  public getAmmoState(): { inMag: number; reserve: number; isReloading: boolean } {
+    return {
+      inMag: this.ammoInMag,
+      reserve: this.ammoReserve,
+      isReloading: this.reloadTimer > 0,
+    };
+  }
+
+  public setAmmoState(inMag: number, reserve: number): void {
+    this.ammoInMag = Math.max(0, Math.min(this.magSize, Math.round(inMag)));
+    this.ammoReserve = Math.max(0, Math.min(this.maxReserve, Math.round(reserve)));
+    this.reloadTimer = 0;
+  }
+
+  public tryConsumePulseShot(): {
+    fired: boolean;
+    empty: boolean;
+    reloading: boolean;
+    origin: THREE.Vector3;
+    dir: THREE.Vector3;
+    muzzle: THREE.Vector3;
+  } {
+    this.camera.updateMatrixWorld(true);
+    this.camera.getWorldPosition(_rayOrigin);
+    this.camera.getWorldDirection(_rayDir);
+    this.emitterMuzzle.getWorldPosition(_muzzlePos);
+
+    if (this.downedMode || this.movementLocked || this.reloadTimer > 0) {
+      return {
+        fired: false,
+        empty: false,
+        reloading: this.reloadTimer > 0,
+        origin: _rayOrigin,
+        dir: _rayDir,
+        muzzle: _muzzlePos,
+      };
+    }
+    if (this.fireCooldown > 0) {
+      return {
+        fired: false,
+        empty: false,
+        reloading: false,
+        origin: _rayOrigin,
+        dir: _rayDir,
+        muzzle: _muzzlePos,
+      };
+    }
+    if (this.ammoInMag <= 0) {
+      if (this.ammoReserve > 0) {
+        this.startReload();
+        return {
+          fired: false,
+          empty: false,
+          reloading: true,
+          origin: _rayOrigin,
+          dir: _rayDir,
+          muzzle: _muzzlePos,
+        };
+      }
+      return {
+        fired: false,
+        empty: true,
+        reloading: false,
+        origin: _rayOrigin,
+        dir: _rayDir,
+        muzzle: _muzzlePos,
+      };
+    }
+
+    this.ammoInMag -= 1;
+    this.fireCooldown = 0.32;
+    this.recoilTimer = 0.16;
+    return {
+      fired: true,
+      empty: false,
+      reloading: false,
+      origin: _rayOrigin,
+      dir: _rayDir,
+      muzzle: _muzzlePos,
+    };
   }
 
   public restoreMaxWaterEnergy(): void {
@@ -199,9 +417,16 @@ export class PlayerController {
     this.currentEyeHeight = this.eyeHeight;
     this.movementLocked = false;
     this.downedMode = false;
+    this.frozenRemaining = 0;
+    this.reloadTimer = 0;
+    this.fireCooldown = 0;
+    this.recoilTimer = 0;
     if (!preserveEnergy) {
       this.stamina = 100;
       this.isExhausted = false;
+      this.battery = 100;
+      this.ammoInMag = this.magSize;
+      this.ammoReserve = 6;
     } else {
       this.stamina = Math.max(0, Math.min(500, this.stamina));
       this.isExhausted = this.stamina <= 0.01;
@@ -226,7 +451,38 @@ export class PlayerController {
     if (this.movementLocked) {
       this.isMoving = false;
       this.isSprinting = false;
+      this.emitterGroup.visible = false;
       return;
+    }
+
+    if (this.frozenRemaining > 0) {
+      this.frozenRemaining = Math.max(0, this.frozenRemaining - dt);
+    }
+    if (this.fireCooldown > 0) {
+      this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    }
+    if (this.recoilTimer > 0) {
+      this.recoilTimer = Math.max(0, this.recoilTimer - dt);
+    }
+    if (this.reloadTimer > 0) {
+      this.reloadTimer -= dt;
+      if (this.reloadTimer <= 0) {
+        this.reloadTimer = 0;
+        const needed = Math.min(this.magSize - this.ammoInMag, this.ammoReserve);
+        this.ammoInMag += needed;
+        this.ammoReserve -= needed;
+      }
+    }
+
+    // Drain flashlight battery only when turned on during active gameplay
+    if (this.flashlightOn && !this.downedMode) {
+      this.battery = Math.max(0, this.battery - 1.25 * dt);
+      if (this.battery <= 0.01) {
+        this.battery = 0;
+        this.setFlashlight(false);
+        this.onToggleFlashlightRequested?.(false);
+        this.onFlashlightEmpty?.();
+      }
     }
 
     const moveFwd =
@@ -236,10 +492,12 @@ export class PlayerController {
       (this.keys['KeyD'] || this.keys['ArrowRight'] ? 1 : 0) -
       (this.keys['KeyA'] || this.keys['ArrowLeft'] ? 1 : 0);
 
-    const wantsMove = !this.downedMode && (moveFwd !== 0 || moveRight !== 0);
+    const wantsMove =
+      !this.downedMode && this.frozenRemaining <= 0 && (moveFwd !== 0 || moveRight !== 0);
     const shiftHeld = Boolean(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
 
-    const canSprint = !this.downedMode && !this.isExhausted && this.stamina > 0;
+    const canSprint =
+      !this.downedMode && this.frozenRemaining <= 0 && !this.isExhausted && this.stamina > 0;
     this.isSprinting = wantsMove && shiftHeld && canSprint;
 
     if (this.isSprinting) {
@@ -319,8 +577,30 @@ export class PlayerController {
           : nearestMonsterDist < 6.5 && Math.sin(elapsed * 37) > 0.65
           ? 0.58
           : 1.0;
-      this.flashlight.intensity = 6.8 * flickerDip;
-      this.flashlightFill.intensity = 0.95 * flickerDip;
+      const lowBatMult = this.battery < 15 ? 0.72 + Math.sin(elapsed * 21) * 0.14 : 1.0;
+      this.flashlight.intensity = 6.8 * flickerDip * lowBatMult;
+      this.flashlightFill.intensity = 0.95 * flickerDip * lowBatMult;
+    }
+
+    // Animate defensive Pulse Emitter viewmodel
+    this.emitterGroup.visible = this.isPlaying() && !this.downedMode;
+    if (this.emitterGroup.visible) {
+      const recoilPct = this.recoilTimer / 0.16;
+      const reloadTilt = this.reloadTimer > 0 ? Math.sin((this.reloadTimer / 1.2) * Math.PI) : 0;
+      const swayX = this.isMoving ? Math.cos(this.bobPhase * 0.5) * 0.012 : Math.sin(elapsed * 1.4) * 0.003;
+      const swayY = this.isMoving ? Math.abs(Math.sin(this.bobPhase * 0.5)) * 0.01 : Math.cos(elapsed * 1.8) * 0.002;
+      this.emitterGroup.position.set(
+        0.28 + swayX,
+        -0.24 - swayY - reloadTilt * 0.08,
+        -0.45 + recoilPct * 0.055
+      );
+      this.emitterGroup.rotation.set(
+        recoilPct * 0.14 - reloadTilt * 0.42,
+        reloadTilt * 0.25,
+        0
+      );
+      this.emitterCoreMat.emissiveIntensity =
+        this.ammoInMag > 0 ? 1.35 + recoilPct * 2.2 : 0.25;
     }
 
     this.syncCamera(dt, elapsed, nearestMonsterDist, glitchSpike);

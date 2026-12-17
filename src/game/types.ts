@@ -12,7 +12,13 @@ export type GamePhase =
 
 export type GraphicsQuality = 'performance' | 'balanced' | 'high';
 
-export type MonsterAIBehavior = 'patroller' | 'stalker' | 'ambusher' | 'rusher';
+export type MonsterAIBehavior =
+  | 'fast'
+  | 'slow'
+  | 'disappearing'
+  | 'freezing'
+  | 'ambush'
+  | 'patrolling';
 
 export type MonsterFaceStyle = 'smiler' | 'hound' | 'static' | 'custom';
 
@@ -38,6 +44,7 @@ export interface MonsterConfig {
   audioUrl?: string;
   audioName?: string;
   accentColor: string;
+  maxHp?: number;
 }
 
 export interface SpecialMonsterCollectible {
@@ -54,9 +61,21 @@ export interface PuzzleClueImage {
   imageUrl: string;
 }
 
-export type PuzzleKind = 'sequence' | 'match' | 'tally' | 'cipher' | 'oddOne';
+export type PuzzleKind =
+  | 'sequence'
+  | 'clock'
+  | 'number_sequence'
+  | 'match'
+  | 'memory'
+  | 'color_sequence'
+  | 'pattern'
+  | 'logic'
+  | 'object_arrangement'
+  | 'cipher';
 
 export type PuzzleSymbolId = 'triangle' | 'eye' | 'crescent' | 'key';
+
+export type ColorTokenId = 'red' | 'cyan' | 'gold' | 'emerald' | 'violet';
 
 export interface PuzzleCluePlacement {
   id: string;
@@ -67,7 +86,12 @@ export interface PuzzleCluePlacement {
   symbolId?: PuzzleSymbolId;
   countValue?: number;
   cipherDigit?: string;
-  isAnomaly?: boolean;
+  clockTime?: string;
+  numberValue?: number;
+  colorId?: ColorTokenId;
+  patternToken?: string;
+  logicStatementAr?: string;
+  objectLabelAr?: string;
   badgeText: string;
   wx: number;
   wz: number;
@@ -76,6 +100,50 @@ export interface PuzzleCluePlacement {
   floorX: number;
   floorZ: number;
   discovered?: boolean;
+}
+
+export interface ClockPuzzleTargets {
+  clueTimes: string[];
+  questionAr: string;
+  options: string[];
+  correctAnswer: string;
+}
+
+export interface NumberSequenceTargets {
+  sequenceDisplay: (number | null)[];
+  options: number[];
+  correctAnswer: number;
+  questionAr: string;
+  ruleHintAr: string;
+}
+
+export interface MemoryPuzzleTargets {
+  sequenceUrls: string[];
+  optionsImages: PuzzleClueImage[];
+}
+
+export interface ColorSequenceTargets {
+  correctColors: ColorTokenId[];
+  palette: { id: ColorTokenId; labelAr: string; hex: string }[];
+}
+
+export interface PatternPuzzleTargets {
+  rows: string[][];
+  options: string[];
+  correctAnswer: string;
+  questionAr: string;
+}
+
+export interface LogicPuzzleTargets {
+  statementsAr: string[];
+  questionAr: string;
+  options: { id: string; labelAr: string; imageUrl?: string }[];
+  correctOptionId: string;
+}
+
+export interface ObjectArrangementTargets {
+  items: { id: string; labelAr: string; iconKey: string }[];
+  correctOrderIds: string[];
 }
 
 export interface LevelPuzzleData {
@@ -88,17 +156,17 @@ export interface LevelPuzzleData {
   gz: number;
   accentColor: string;
   clues: PuzzleCluePlacement[];
-  /** For 'sequence': ordered imageUrls matching step 0, 1, 2 + 1 decoy */
   optionsImages: PuzzleClueImage[];
   correctSequenceUrls: string[];
-  /** For 'match': expected symbol per imageUrl */
   matchTargets: { imageUrl: string; titleAr: string; expectedSymbol: PuzzleSymbolId }[];
-  /** For 'tally': expected count (1..4) per imageUrl */
-  tallyTargets: { imageUrl: string; titleAr: string; expectedCount: number }[];
-  /** For 'cipher': 3-digit directional lock read from clue plates */
   cipherTargets?: { imageUrl: string; titleAr: string; codeDigit: string }[];
-  /** For 'oddOne': pick the anomalous clue image that doesn't match reality */
-  oddOneTargets?: { imageUrl: string; titleAr: string; isAnomaly: boolean; reasonAr: string }[];
+  clockTargets?: ClockPuzzleTargets;
+  numberSeqTargets?: NumberSequenceTargets;
+  memoryTargets?: MemoryPuzzleTargets;
+  colorSeqTargets?: ColorSequenceTargets;
+  patternTargets?: PatternPuzzleTargets;
+  logicTargets?: LogicPuzzleTargets;
+  objectArrTargets?: ObjectArrangementTargets;
   solved: boolean;
 }
 
@@ -117,6 +185,9 @@ export interface SavedProgress {
   totalCollectedAllLevels: number;
   solvedPuzzleIndices?: number[];
   bandages?: number;
+  battery?: number;
+  ammoInMag?: number;
+  ammoReserve?: number;
   elapsedSeconds: number;
   energy?: number;
   flashlightOn?: boolean;
@@ -146,7 +217,7 @@ export interface MinimapSnapshot {
   playerYaw: number;
   exitGx: number;
   exitGz: number;
-  exploredMask: string; // base64/binary or compact string? Use boolean[] or Uint8Array-backed number[]? Let's keep number[] of explored indices for compact React props
+  exploredMask: string;
   exploredIndices: number[];
   pathToExit: GridCoord[];
   distanceMeters: number;
@@ -157,6 +228,8 @@ export interface MinimapSnapshot {
 export interface HudState {
   levelId: LevelId;
   levelTitle: string;
+  levelCollectibleUrl: string;
+  levelCollectibleTitle: string;
   itemsCollected: number;
   totalItems: number;
   puzzlesSolved: number;
@@ -169,12 +242,21 @@ export interface HudState {
   stamina: number; // 0 to 500 (100 normal max, 200 Almond Cup, 500 Red Bull)
   isExhausted: boolean;
   flashlightOn: boolean;
+  battery: number; // 0 to 100%
+  ammoInMag: number;
+  ammoReserve: number;
+  isReloading: boolean;
+  frozenSecondsLeft: number;
+  monstersDefeated: number;
   inWaterDepth: 0 | 1 | 2;
   nearbyCollectible: boolean;
   nearbySpecialCollectible: boolean;
   nearbyAlmondCup: boolean;
   nearbyRedBull: boolean;
   nearbyBandage: boolean;
+  nearbyBattery: boolean;
+  nearbyAmmo: boolean;
+  nearbyPosterTitle: string | null;
   nearbyPuzzleIndex: number | null;
   nearbyClueTitle: string | null;
   nearbyExitDoor: boolean;

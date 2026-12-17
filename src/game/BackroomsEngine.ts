@@ -7,8 +7,9 @@ import {
   CustomAudioUrls,
   DEFAULT_COLLECT_AUDIO_URL,
   ENEMY_AUDIO_POOL,
+  LEVEL_COLLECTIBLES,
+  MONSTER_ABILITY_AUDIO_URL,
   OFFICIAL_SOUNDTRACK_URL,
-  REDBULL_AUDIO_URL,
   SPECIAL_MONSTER_COLLECTIBLES,
 } from './assets/GameAssets';
 import { AudioEngine } from './audio/AudioEngine';
@@ -18,6 +19,7 @@ import {
   type LevelStartPayload,
   type NetworkMonsterSnapshot,
   type NetworkPlayerTransform,
+  type PuzzleSubmitAnswer,
   REVIVE_RANGE_METERS,
   type WorldEventPayload,
   type WorldSnapshot,
@@ -42,7 +44,6 @@ import {
   MinimapSnapshot,
   MonsterConfig,
   PlayerStatus,
-  PuzzleSymbolId,
   RunSummary,
   SavedProgress,
 } from './types';
@@ -113,6 +114,7 @@ export class BackroomsEngine {
   private exitUnlocked = false;
   private totalCollectedAllLevels = 0;
   private bandages = 0;
+  private monstersDefeated = 0;
   private elapsedSeconds = 0;
   private lastCollectedAt = 0;
   private inWaterDepth: 0 | 1 | 2 = 0;
@@ -121,6 +123,9 @@ export class BackroomsEngine {
   private nearbyAlmondCup = false;
   private nearbyRedBull = false;
   private nearbyBandage = false;
+  private nearbyBattery = false;
+  private nearbyAmmo = false;
+  private nearbyPosterTitle: string | null = null;
   private nearbyPuzzleIndex: number | null = null;
   private nearbyClueTitle: string | null = null;
   private nearbyExitDoor = false;
@@ -344,7 +349,22 @@ export class BackroomsEngine {
 
     this.audio.setAmbientMode(cfg.ambientMode);
 
-    const maze = generateLevelMaze(levelId, this.collectedSpecialIds, options.levelSeed);
+    const assignedIds = this.levelEnemyAssignments[levelId] ?? [];
+    const enemyConfigs = createLevelEnemyConfigs(
+      levelId,
+      assignedIds,
+      this.customAudio.enemyAudioUrl
+    );
+    const activeChaserUrls = new Set(
+      enemyConfigs.map((c) => c.faceImageUrl).filter((u): u is string => Boolean(u))
+    );
+
+    const maze = generateLevelMaze(
+      levelId,
+      this.collectedSpecialIds,
+      options.levelSeed,
+      activeChaserUrls
+    );
     this.exploredSet.clear();
     this.lastExploredCellKey = '';
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -400,6 +420,16 @@ export class BackroomsEngine {
           this.audio.playFlashlightToggle(on);
           this.emitHud(this.nearestMonsterDist);
         },
+        onShootRequested: () => this.tryFireWeapon(),
+        onReloadStart: () => {
+          this.audio.playPulseReload();
+          this.emitHud(this.nearestMonsterDist);
+        },
+        onFlashlightEmpty: () => {
+          this.audio.playPulseEmpty();
+          this.showTemporaryPrompt('نفدت بطارية الكشاف! ابحث عن بطارية خضراء لإعادة الشحن', 3.0);
+          this.emitHud(this.nearestMonsterDist);
+        },
         onPointerLockChanged: (locked) => {
           this.pointerLocked = locked;
           this.emitHud(this.nearestMonsterDist);
@@ -417,13 +447,7 @@ export class BackroomsEngine {
 
     this.monsters = new MonsterManager(this.scene, maze);
     if (options.spawnMonsters) {
-      const assignedIds = this.levelEnemyAssignments[levelId] ?? [];
-      const configs = createLevelEnemyConfigs(
-        levelId,
-        assignedIds,
-        this.customAudio.enemyAudioUrl
-      );
-      await this.monsters.spawnMonsters(configs);
+      await this.monsters.spawnMonsters(enemyConfigs);
     }
 
     this.itemsCollected = preserved;
@@ -431,6 +455,7 @@ export class BackroomsEngine {
     if (options.resetElapsed) {
       this.elapsedSeconds = 0;
       this.totalCollectedAllLevels = 0;
+      this.monstersDefeated = 0;
     }
     this.lastCollectedAt = 0;
     this.inWaterDepth = this.world.getWaterDepthAt(spawnWorld.x, spawnWorld.z);
@@ -439,6 +464,9 @@ export class BackroomsEngine {
     this.nearbyAlmondCup = false;
     this.nearbyRedBull = false;
     this.nearbyBandage = false;
+    this.nearbyBattery = false;
+    this.nearbyAmmo = false;
+    this.nearbyPosterTitle = null;
     this.nearbyPuzzleIndex = null;
     this.nearbyClueTitle = null;
     this.nearbyExitDoor = false;
@@ -462,8 +490,8 @@ export class BackroomsEngine {
 
   private preloadBuiltInAudio(): void {
     void this.audio.preloadCustomAudio(this.customAudio.collectAudioUrl || DEFAULT_COLLECT_AUDIO_URL);
-    void this.audio.preloadCustomAudio(REDBULL_AUDIO_URL);
     void this.audio.preloadCustomAudio(BEHIND_WALL_AUDIO_URL);
+    void this.audio.preloadCustomAudio(MONSTER_ABILITY_AUDIO_URL);
     if (this.customAudio.enemyAudioUrl) {
       void this.audio.preloadCustomAudio(this.customAudio.enemyAudioUrl);
     } else {
@@ -471,6 +499,30 @@ export class BackroomsEngine {
         void this.audio.preloadCustomAudio(url);
       }
     }
+  }
+
+  public setMenuMusicEnabled(active: boolean): void {
+    if (active) {
+      this.audio.startMenuMusic();
+    } else {
+      this.audio.stopMenuMusic();
+    }
+  }
+
+  public setMenuMusicMuted(muted: boolean): void {
+    this.audio.setMenuMusicMuted(muted);
+  }
+
+  public isMenuMusicMuted(): boolean {
+    return this.audio.isMenuMusicMuted();
+  }
+
+  public nextMenuMusicTrack(): number {
+    return this.audio.nextMenuMusicTrack();
+  }
+
+  public getMenuMusicTrackIndex(): number {
+    return this.audio.getMenuMusicTrackIndex();
   }
 
   public refreshMonsterAlbum(): void {
@@ -497,6 +549,7 @@ export class BackroomsEngine {
     this.playerStatus = 'alive';
     this.downedSecondsLeft = 0;
     this.bandages = 0;
+    this.monstersDefeated = 0;
     this.pendingGameOver = null;
     this.transitionNextLevel = null;
     this.transitionTimer = 0;
@@ -507,6 +560,7 @@ export class BackroomsEngine {
     this.elapsedSeconds = 0;
 
     this.audio.unlock();
+    this.audio.stopMenuMusic();
     this.preloadBuiltInAudio();
     this.audio.startAmbientBuzz();
     this.audio.startSoundtrack(OFFICIAL_SOUNDTRACK_URL);
@@ -538,6 +592,7 @@ export class BackroomsEngine {
     this.playerStatus = 'alive';
     this.downedSecondsLeft = 0;
     this.bandages = saved.bandages ?? 0;
+    this.monstersDefeated = 0;
     this.pendingGameOver = null;
     this.transitionNextLevel = null;
     this.transitionTimer = 0;
@@ -547,6 +602,7 @@ export class BackroomsEngine {
     this.elapsedSeconds = saved.elapsedSeconds;
 
     this.audio.unlock();
+    this.audio.stopMenuMusic();
     this.preloadBuiltInAudio();
     this.audio.startAmbientBuzz();
     this.audio.startSoundtrack(OFFICIAL_SOUNDTRACK_URL);
@@ -562,6 +618,12 @@ export class BackroomsEngine {
     });
     if (typeof saved.energy === 'number') {
       this.player?.setEnergy(saved.energy);
+    }
+    if (typeof saved.battery === 'number') {
+      this.player?.setBattery(saved.battery);
+    }
+    if (typeof saved.ammoInMag === 'number' && typeof saved.ammoReserve === 'number') {
+      this.player?.setAmmoState(saved.ammoInMag, saved.ammoReserve);
     }
     if (typeof saved.flashlightOn === 'boolean') {
       this.player?.setFlashlight(saved.flashlightOn);
@@ -584,6 +646,7 @@ export class BackroomsEngine {
     this.coopRoomCode = payload.roomId;
     this.latestPlayers = [];
     this.latestMonsters = [];
+    this.monstersDefeated = 0;
     this.pendingGameOver = null;
     this.transitionNextLevel = null;
     this.transitionTimer = 0;
@@ -628,6 +691,7 @@ export class BackroomsEngine {
     });
 
     this.audio.unlock();
+    this.audio.stopMenuMusic();
     this.preloadBuiltInAudio();
     this.audio.startAmbientBuzz();
     this.audio.startSoundtrack(OFFICIAL_SOUNDTRACK_URL);
@@ -695,6 +759,7 @@ export class BackroomsEngine {
     this.elapsedSeconds = snapshot.elapsedSeconds;
     this.itemsCollected = snapshot.itemsCollected;
     this.totalItems = snapshot.totalItems;
+    this.monstersDefeated = snapshot.monstersDefeated;
     this.latestPlayers = snapshot.players;
     this.latestMonsters = snapshot.monsters;
 
@@ -727,6 +792,20 @@ export class BackroomsEngine {
         this.world.setBandageCollected(i, col);
       }
     }
+    const batSet = new Set(snapshot.collectedBatteries);
+    for (let i = 0; i < this.world.batteries.length; i++) {
+      const col = batSet.has(i);
+      if (this.world.batteries[i].collected !== col) {
+        this.world.setBatteryCollected(i, col);
+      }
+    }
+    const ammoSet = new Set(snapshot.collectedAmmos);
+    for (let i = 0; i < this.world.ammos.length; i++) {
+      const col = ammoSet.has(i);
+      if (this.world.ammos[i].collected !== col) {
+        this.world.setAmmoCollected(i, col);
+      }
+    }
     for (const spId of snapshot.collectedSpecials) {
       this.world.setSpecialCollected(spId, true);
     }
@@ -749,7 +828,7 @@ export class BackroomsEngine {
       );
     }
 
-    // Sync local player status, bandages, revive progress, and squad stats
+    // Sync local player status, bandages, revive progress, freeze state, and squad stats
     const localId = this.coopClient?.playerId ?? null;
     let downedCount = 0;
     let aliveCount = 0;
@@ -761,6 +840,9 @@ export class BackroomsEngine {
         this.reviveProgress = p.reviveProgress;
         if (this.player) {
           this.player.downedMode = p.status !== 'alive';
+          if (p.frozenSecondsLeft > 0.08 && this.player.getFrozenSecondsLeft() < p.frozenSecondsLeft - 0.15) {
+            this.player.applyFreeze(p.frozenSecondsLeft);
+          }
         }
       } else {
         if (p.status === 'downed') downedCount++;
@@ -788,8 +870,9 @@ export class BackroomsEngine {
       }
       if (isMe) {
         this.lastCollectedAt = Date.now();
-        this.audio.playCollectiblePickup(
-          this.customAudio.collectAudioUrl || DEFAULT_COLLECT_AUDIO_URL
+        this.audio.playLevelCollectiblePickup(
+          this.currentLevel,
+          this.customAudio.collectAudioUrl
         );
       }
       if (ev.messageAr) this.showTemporaryPrompt(ev.messageAr, 2.5);
@@ -812,7 +895,7 @@ export class BackroomsEngine {
       }
       if (isMe) {
         this.player?.restoreRedBullEnergy();
-        this.audio.playRedBullCollect(REDBULL_AUDIO_URL);
+        this.audio.playRedBullCollect();
         this.showTemporaryPrompt('حصلت على ريد بول! الطاقة أصبحت 500%', 3.2);
       }
     } else if (ev.kind === 'pickup_bandage' && typeof ev.index === 'number') {
@@ -824,6 +907,31 @@ export class BackroomsEngine {
       if (isMe) {
         this.audio.playBandagePickup();
         this.showTemporaryPrompt('حصلت على ضمادة إسعاف لإنقاذ أصدقائك', 3.0);
+      }
+    } else if (ev.kind === 'pickup_battery' && typeof ev.index === 'number') {
+      const bat = this.world.batteries[ev.index];
+      if (bat && !bat.collected) {
+        this.world.setBatteryCollected(ev.index, true);
+        this.world.spawnBatteryBurst(bat.position);
+      }
+      if (isMe) {
+        this.player?.addBattery(48);
+        this.audio.playBatteryPickup();
+        this.showTemporaryPrompt(
+          `تم شحن بطارية الكشاف (${Math.round(this.player?.battery ?? 100)}%)`,
+          2.6
+        );
+      }
+    } else if (ev.kind === 'pickup_ammo' && typeof ev.index === 'number') {
+      const am = this.world.ammos[ev.index];
+      if (am && !am.collected) {
+        this.world.setAmmoCollected(ev.index, true);
+        this.world.spawnAmmoBurst(am.position);
+      }
+      if (isMe) {
+        this.player?.addAmmoCells(6);
+        this.audio.playAmmoPickup();
+        this.showTemporaryPrompt('حصلت على خلايا نبض إضافية (+6)', 2.6);
       }
     } else if (ev.kind === 'pickup_special' && ev.specialId) {
       const sc = this.world.specialCollectibles.find((s) => s.item.id === ev.specialId);
@@ -885,6 +993,48 @@ export class BackroomsEngine {
     } else if (ev.kind === 'player_eliminated') {
       this.audio.playDownedAlert();
       if (ev.messageAr) this.showTemporaryPrompt(ev.messageAr, 3.5);
+    } else if (ev.kind === 'player_frozen') {
+      if (ev.targetId === localId) {
+        this.player?.applyFreeze(3.0);
+        this.audio.playFreezeSting();
+        this.triggerGlitch(0.55);
+      }
+      if (ev.messageAr) this.showTemporaryPrompt(ev.messageAr, 3.0);
+    } else if (ev.kind === 'monster_hit') {
+      const defeated = Boolean(ev.messageAr);
+      if (isMe || (typeof ev.x === 'number' && typeof ev.z === 'number' && this.player && Math.hypot(ev.x - this.player.position.x, ev.z - this.player.position.z) <= 14)) {
+        this.audio.playMonsterHit(defeated);
+      }
+      if (defeated && typeof ev.x === 'number' && typeof ev.z === 'number') {
+        const ent = this.monsters?.entities.find((m) => m.config.id === ev.monsterId);
+        this.world.spawnMonsterDissolveBurst(
+          new THREE.Vector3(ev.x, ev.y ?? 1.5, ev.z),
+          ent?.config.accentColor
+        );
+      }
+      if (ev.messageAr) this.showTemporaryPrompt(ev.messageAr, 2.8);
+    } else if (ev.kind === 'monster_vanished') {
+      if (typeof ev.x === 'number' && typeof ev.z === 'number') {
+        const ent = this.monsters?.entities.find((m) => m.config.id === ev.monsterId);
+        this.world.spawnMonsterDissolveBurst(
+          new THREE.Vector3(ev.x, ev.y ?? 1.4, ev.z),
+          ent?.config.accentColor
+        );
+        if (this.player) {
+          const d = Math.hypot(ev.x - this.player.position.x, ev.z - this.player.position.z);
+          if (d <= 14) {
+            this.audio.playVanishAbilitySfx(d);
+          }
+        }
+      }
+    } else if (ev.kind === 'monster_respawned') {
+      if (typeof ev.x === 'number' && typeof ev.z === 'number') {
+        const ent = this.monsters?.entities.find((m) => m.config.id === ev.monsterId);
+        this.world.spawnMonsterDissolveBurst(
+          new THREE.Vector3(ev.x, ev.y ?? 1.4, ev.z),
+          ent?.config.accentColor
+        );
+      }
     }
     this.emitHud(this.nearestMonsterDist);
   }
@@ -898,6 +1048,7 @@ export class BackroomsEngine {
     this.totalCollectedAllLevels = this.currentLevel * ITEMS_PER_LEVEL;
 
     this.audio.unlock();
+    this.audio.stopMenuMusic();
     this.preloadBuiltInAudio();
     this.audio.startAmbientBuzz();
     this.audio.startSoundtrack(OFFICIAL_SOUNDTRACK_URL);
@@ -975,6 +1126,7 @@ export class BackroomsEngine {
     this.audio.setAmbientActive(false);
     this.audio.setSoundtrackPlaying(false);
     this.audio.stopAllMonsterLoops();
+    this.audio.startMenuMusic();
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
@@ -1012,10 +1164,7 @@ export class BackroomsEngine {
   public setCustomAudio(urls: CustomAudioUrls): void {
     this.customAudio = { ...urls };
     if (this.monsters) {
-      const safeOverride =
-        urls.enemyAudioUrl && urls.enemyAudioUrl !== REDBULL_AUDIO_URL
-          ? urls.enemyAudioUrl
-          : undefined;
+      const safeOverride = urls.enemyAudioUrl || undefined;
       this.monsters.entities.forEach((ent, idx) => {
         ent.config.audioUrl =
           safeOverride ||
@@ -1045,12 +1194,16 @@ export class BackroomsEngine {
 
   private persistProgress(): void {
     if (this.isMultiplayer) return;
+    const ammo = this.player?.getAmmoState();
     saveProgress({
       currentLevel: this.currentLevel,
       collectedCount: this.itemsCollected,
       totalCollectedAllLevels: this.totalCollectedAllLevels,
       solvedPuzzleIndices: this.getSolvedPuzzleIndices(),
       bandages: this.bandages,
+      battery: Math.round(this.player ? this.player.battery : 100),
+      ammoInMag: ammo ? ammo.inMag : 6,
+      ammoReserve: ammo ? ammo.reserve : 6,
       elapsedSeconds: this.elapsedSeconds,
       energy: Math.round(this.player ? this.player.stamina : 100),
       flashlightOn: this.player ? this.player.flashlightOn : true,
@@ -1102,6 +1255,62 @@ export class BackroomsEngine {
     this.emitHud(this.nearestMonsterDist);
   }
 
+  private tryFireWeapon(): void {
+    if (
+      this.phase !== 'playing' ||
+      this.pendingGameOver ||
+      this.playerStatus !== 'alive' ||
+      !this.world ||
+      !this.player ||
+      !this.monsters
+    ) {
+      return;
+    }
+
+    const shot = this.player.tryConsumePulseShot();
+    if (shot.empty) {
+      this.audio.playPulseEmpty();
+      this.showTemporaryPrompt('نفدت خلايا النبض! ابحث عن خلية طاقة زرقاء أو أعد التلقيم [R]', 2.6);
+      this.emitHud(this.nearestMonsterDist);
+      return;
+    }
+    if (!shot.fired) {
+      this.emitHud(this.nearestMonsterDist);
+      return;
+    }
+
+    this.audio.playPulseShot();
+
+    if (this.isMultiplayer) {
+      const localEnd = shot.origin.clone().addScaledVector(shot.dir, 20);
+      this.world.spawnPulseTracer(shot.muzzle, localEnd, false);
+      this.coopClient?.sendShoot(
+        { x: shot.origin.x, y: shot.origin.y, z: shot.origin.z },
+        { x: shot.dir.x, y: shot.dir.y, z: shot.dir.z }
+      );
+      this.emitHud(this.nearestMonsterDist);
+      return;
+    }
+
+    const res = this.monsters.tryShootMonsters(shot.origin, shot.dir, 28, (x, z) =>
+      this.world?.getGroundHeightAt(x, z) ?? 0
+    );
+    this.world.spawnPulseTracer(shot.muzzle, res.hitPos, res.hit);
+    if (res.hit) {
+      this.audio.playMonsterHit(res.defeated);
+    }
+    if (res.defeated) {
+      this.monstersDefeated += 1;
+      this.world.spawnMonsterDissolveBurst(res.hitPos, res.monster?.config.accentColor);
+      this.showTemporaryPrompt(
+        `تم إبعاد ${res.monster?.config.name ?? 'المطارد'} مؤقتاً (١٦ ثانية)`,
+        2.6
+      );
+    }
+    this.persistProgress();
+    this.emitHud(this.nearestMonsterDist);
+  }
+
   private collectRedBull(rbIndex: number): void {
     if (!this.world || !this.player || this.playerStatus !== 'alive') return;
     const rb = this.world.redBulls[rbIndex];
@@ -1116,7 +1325,7 @@ export class BackroomsEngine {
     rb.group.visible = false;
     this.player.restoreRedBullEnergy();
     this.world.spawnRedBullBurst(rb.position);
-    this.audio.playRedBullCollect(REDBULL_AUDIO_URL);
+    this.audio.playRedBullCollect();
     this.nearbyRedBull = false;
     this.persistProgress();
     this.showTemporaryPrompt('حصلت على ريد بول! الطاقة أصبحت 500%', 3.4);
@@ -1141,6 +1350,46 @@ export class BackroomsEngine {
     this.nearbyBandage = false;
     this.persistProgress();
     this.showTemporaryPrompt(`حصلت على ضمادة إسعاف (${this.bandages})`, 2.8);
+    this.emitHud(this.nearestMonsterDist);
+  }
+
+  private collectBattery(batIndex: number): void {
+    if (!this.world || !this.player || this.playerStatus !== 'alive') return;
+    const bat = this.world.batteries[batIndex];
+    if (!bat || bat.collected) return;
+
+    if (this.isMultiplayer) {
+      this.coopClient?.sendPickup('battery', { index: batIndex });
+      return;
+    }
+
+    this.world.setBatteryCollected(batIndex, true);
+    this.player.addBattery(48);
+    this.world.spawnBatteryBurst(bat.position);
+    this.audio.playBatteryPickup();
+    this.nearbyBattery = false;
+    this.persistProgress();
+    this.showTemporaryPrompt(`تم شحن بطارية الكشاف (${Math.round(this.player.battery)}%)`, 2.6);
+    this.emitHud(this.nearestMonsterDist);
+  }
+
+  private collectAmmo(ammoIndex: number): void {
+    if (!this.world || !this.player || this.playerStatus !== 'alive') return;
+    const am = this.world.ammos[ammoIndex];
+    if (!am || am.collected) return;
+
+    if (this.isMultiplayer) {
+      this.coopClient?.sendPickup('ammo', { index: ammoIndex });
+      return;
+    }
+
+    this.world.setAmmoCollected(ammoIndex, true);
+    this.player.addAmmoCells(6);
+    this.world.spawnAmmoBurst(am.position);
+    this.audio.playAmmoPickup();
+    this.nearbyAmmo = false;
+    this.persistProgress();
+    this.showTemporaryPrompt('حصلت على خلايا نبض إضافية (+6)', 2.6);
     this.emitHud(this.nearestMonsterDist);
   }
 
@@ -1264,6 +1513,47 @@ export class BackroomsEngine {
       }
     }
 
+    let closestBatIdx = -1;
+    let closestBatD2 = INTERACT_RADIUS * INTERACT_RADIUS;
+    for (let i = 0; i < this.world.batteries.length; i++) {
+      const bat = this.world.batteries[i];
+      if (bat.collected) continue;
+      const dx = this.player.position.x - bat.position.x;
+      const dz = this.player.position.z - bat.position.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= closestBatD2) {
+        closestBatD2 = d2;
+        closestBatIdx = i;
+      }
+    }
+
+    let closestAmmoIdx = -1;
+    let closestAmmoD2 = INTERACT_RADIUS * INTERACT_RADIUS;
+    for (let i = 0; i < this.world.ammos.length; i++) {
+      const am = this.world.ammos[i];
+      if (am.collected) continue;
+      const dx = this.player.position.x - am.position.x;
+      const dz = this.player.position.z - am.position.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= closestAmmoD2) {
+        closestAmmoD2 = d2;
+        closestAmmoIdx = i;
+      }
+    }
+
+    let closestPosterIdx = -1;
+    let closestPosterD2 = 2.7 * 2.7;
+    for (let i = 0; i < this.world.wallPaintings.length; i++) {
+      const wp = this.world.wallPaintings[i];
+      const dx = this.player.position.x - wp.position.x;
+      const dz = this.player.position.z - wp.position.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= closestPosterD2) {
+        closestPosterD2 = d2;
+        closestPosterIdx = i;
+      }
+    }
+
     let closestPuzzleIdx = -1;
     let closestPuzzleD2 = 2.9 * 2.9;
     for (let i = 0; i < this.world.puzzleTerminals.length; i++) {
@@ -1289,7 +1579,17 @@ export class BackroomsEngine {
 
     // Determine closest interactive object cleanly
     const candidates: {
-      kind: 'item' | 'special' | 'cup' | 'redbull' | 'bandage' | 'puzzle' | 'exit';
+      kind:
+        | 'item'
+        | 'special'
+        | 'cup'
+        | 'redbull'
+        | 'bandage'
+        | 'battery'
+        | 'ammo'
+        | 'poster'
+        | 'puzzle'
+        | 'exit';
       idx: number;
       d2: number;
     }[] = [];
@@ -1298,6 +1598,9 @@ export class BackroomsEngine {
     if (closestCupIdx !== -1) candidates.push({ kind: 'cup', idx: closestCupIdx, d2: closestCupD2 });
     if (closestRbIdx !== -1) candidates.push({ kind: 'redbull', idx: closestRbIdx, d2: closestRbD2 });
     if (closestBdIdx !== -1) candidates.push({ kind: 'bandage', idx: closestBdIdx, d2: closestBdD2 });
+    if (closestBatIdx !== -1) candidates.push({ kind: 'battery', idx: closestBatIdx, d2: closestBatD2 });
+    if (closestAmmoIdx !== -1) candidates.push({ kind: 'ammo', idx: closestAmmoIdx, d2: closestAmmoD2 });
+    if (closestPosterIdx !== -1) candidates.push({ kind: 'poster', idx: closestPosterIdx, d2: closestPosterD2 });
     if (closestPuzzleIdx !== -1) candidates.push({ kind: 'puzzle', idx: closestPuzzleIdx, d2: closestPuzzleD2 });
     if (exitDoorD2 < Infinity) candidates.push({ kind: 'exit', idx: 0, d2: exitDoorD2 });
 
@@ -1319,6 +1622,23 @@ export class BackroomsEngine {
     }
     if (chosen.kind === 'bandage') {
       this.collectBandage(chosen.idx);
+      return;
+    }
+    if (chosen.kind === 'battery') {
+      this.collectBattery(chosen.idx);
+      return;
+    }
+    if (chosen.kind === 'ammo') {
+      this.collectAmmo(chosen.idx);
+      return;
+    }
+    if (chosen.kind === 'poster') {
+      const wp = this.world.wallPaintings[chosen.idx];
+      if (wp) {
+        wp.discovered = true;
+        this.audio.playFeaturedImageSound(wp.imageUrl);
+        this.showTemporaryPrompt(`معاينة أرشيف: ${wp.titleAr}`, 2.6);
+      }
       return;
     }
     if (chosen.kind === 'puzzle') {
@@ -1351,8 +1671,9 @@ export class BackroomsEngine {
     item.collected = true;
     item.group.visible = false;
     this.world.spawnCollectBurst(item.position);
-    this.audio.playCollectiblePickup(
-      this.customAudio.collectAudioUrl || DEFAULT_COLLECT_AUDIO_URL
+    this.audio.playLevelCollectiblePickup(
+      this.currentLevel,
+      this.customAudio.collectAudioUrl
     );
 
     this.itemsCollected++;
@@ -1414,16 +1735,7 @@ export class BackroomsEngine {
     this.emitHud(this.nearestMonsterDist);
   }
 
-  public submitPuzzleAnswer(
-    puzzleIndex: number,
-    answer: {
-      sequence?: string[];
-      matches?: Record<string, PuzzleSymbolId>;
-      tallies?: Record<string, number>;
-      cipher?: Record<string, string>;
-      oddOneUrl?: string;
-    }
-  ): boolean {
+  public submitPuzzleAnswer(puzzleIndex: number, answer: PuzzleSubmitAnswer): boolean {
     if (!this.world) return false;
     const puzzle = this.world.maze.puzzles.find((p) => p.index === puzzleIndex);
     if (!puzzle) return false;
@@ -1434,23 +1746,52 @@ export class BackroomsEngine {
       isCorrect =
         seq.length === puzzle.correctSequenceUrls.length &&
         puzzle.correctSequenceUrls.every((url, i) => seq[i] === url);
+    } else if (puzzle.kind === 'clock') {
+      isCorrect = Boolean(
+        puzzle.clockTargets && answer.clockAnswer === puzzle.clockTargets.correctAnswer
+      );
+    } else if (puzzle.kind === 'number_sequence') {
+      isCorrect = Boolean(
+        puzzle.numberSeqTargets && answer.numberAnswer === puzzle.numberSeqTargets.correctAnswer
+      );
     } else if (puzzle.kind === 'match') {
       const matches = answer.matches ?? {};
       isCorrect =
         puzzle.matchTargets.length > 0 &&
         puzzle.matchTargets.every((t) => matches[t.imageUrl] === t.expectedSymbol);
-    } else if (puzzle.kind === 'tally') {
-      const tallies = answer.tallies ?? {};
-      isCorrect =
-        puzzle.tallyTargets.length > 0 &&
-        puzzle.tallyTargets.every((t) => tallies[t.imageUrl] === t.expectedCount);
+    } else if (puzzle.kind === 'memory') {
+      const seq = answer.sequence ?? [];
+      isCorrect = Boolean(
+        puzzle.memoryTargets &&
+          seq.length === puzzle.memoryTargets.sequenceUrls.length &&
+          puzzle.memoryTargets.sequenceUrls.every((u, i) => seq[i] === u)
+      );
+    } else if (puzzle.kind === 'color_sequence') {
+      const cols = answer.colorSequence ?? [];
+      isCorrect = Boolean(
+        puzzle.colorSeqTargets &&
+          cols.length === puzzle.colorSeqTargets.correctColors.length &&
+          puzzle.colorSeqTargets.correctColors.every((c, i) => cols[i] === c)
+      );
+    } else if (puzzle.kind === 'pattern') {
+      isCorrect = Boolean(
+        puzzle.patternTargets && answer.patternAnswer === puzzle.patternTargets.correctAnswer
+      );
+    } else if (puzzle.kind === 'logic') {
+      isCorrect = Boolean(
+        puzzle.logicTargets && answer.logicOptionId === puzzle.logicTargets.correctOptionId
+      );
+    } else if (puzzle.kind === 'object_arrangement') {
+      const order = answer.objectOrder ?? [];
+      isCorrect = Boolean(
+        puzzle.objectArrTargets &&
+          order.length === puzzle.objectArrTargets.correctOrderIds.length &&
+          puzzle.objectArrTargets.correctOrderIds.every((id, i) => order[i] === id)
+      );
     } else if (puzzle.kind === 'cipher') {
       const cipher = answer.cipher ?? {};
       const targets = puzzle.cipherTargets ?? [];
       isCorrect = targets.length > 0 && targets.every((t) => cipher[t.imageUrl] === t.codeDigit);
-    } else if (puzzle.kind === 'oddOne') {
-      const anomaly = (puzzle.oddOneTargets ?? []).find((t) => t.isAnomaly);
-      isCorrect = Boolean(anomaly && answer.oddOneUrl === anomaly.imageUrl);
     }
 
     if (this.isMultiplayer) {
@@ -1721,38 +2062,25 @@ export class BackroomsEngine {
       _camUp.z
     );
 
-    // 2. Update world lights, water/sand, volumetric dust, apparitions, steam & electrical flashes
-    this.world.update(
-      dt,
-      elapsed,
-      this.player.position,
-      () => {
-        this.audio.playElectricalSpark();
-        this.triggerGlitch(0.45);
-      },
-      this.player.yaw,
-      (kind) => {
-        this.audio.playApparitionSting(kind === 'appear');
-        this.triggerGlitch(kind === 'appear' ? 0.55 : 0.42);
-      }
-    );
+    // 2. Update world lights, water/sand, volumetric dust, tracers, steam & electrical flashes
+    this.world.update(dt, elapsed, this.player.position, () => {
+      this.audio.playElectricalSpark();
+      this.triggerGlitch(0.45);
+    });
 
-    // 2b. Check wall-mounted picture discoveries & unexpected behind-wall sounds
+    // 2b. Wall poster proximity & unexpected behind-wall sounds (old look-at-wall sound removed)
+    let posterTitle: string | null = null;
+    let bestPosterD2 = 2.7 * 2.7;
     for (const wp of this.world.wallPaintings) {
-      if (wp.discovered) continue;
       const dx = wp.position.x - this.player.position.x;
       const dz = wp.position.z - this.player.position.z;
-      const d = Math.hypot(dx, dz);
-      if (d <= 4.1) {
-        const dot = (dx / Math.max(0.01, d)) * _camFwd.x + (dz / Math.max(0.01, d)) * _camFwd.z;
-        if (dot > 0.65) {
-          wp.discovered = true;
-          this.audio.playWallDiscoverySting();
-          this.triggerGlitch(0.28);
-          break;
-        }
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= bestPosterD2) {
+        bestPosterD2 = d2;
+        posterTitle = wp.titleAr;
       }
     }
+    this.nearbyPosterTitle = posterTitle;
 
     if (this.elapsedSeconds >= this.nextBehindWallAt) {
       this.nextBehindWallAt = this.elapsedSeconds + 18 + Math.random() * 14;
@@ -1777,7 +2105,7 @@ export class BackroomsEngine {
       }
     }
 
-    // 3. Check proximity to uncollected items, Special Monster Book discoveries, Water Cups, Red Bull & Bandages
+    // 3. Check proximity to uncollected items, Special Monster Book discoveries, Water Cups, Red Bull, Bandages, Batteries & Ammo
     let isNearItem = false;
     for (const c of this.world.collectibles) {
       if (c.collected) continue;
@@ -1858,6 +2186,40 @@ export class BackroomsEngine {
     }
     this.nearbyBandage = isNearBd;
 
+    let isNearBat = false;
+    for (let i = 0; i < this.world.batteries.length; i++) {
+      const bat = this.world.batteries[i];
+      if (bat.collected) continue;
+      const dx = this.player.position.x - bat.position.x;
+      const dz = this.player.position.z - bat.position.z;
+      const d2 = dx * dx + dz * dz;
+      if (this.playerStatus === 'alive' && d2 <= 1.32 * 1.32) {
+        this.collectBattery(i);
+        break;
+      }
+      if (d2 <= INTERACT_RADIUS * INTERACT_RADIUS) {
+        isNearBat = true;
+      }
+    }
+    this.nearbyBattery = isNearBat;
+
+    let isNearAmmo = false;
+    for (let i = 0; i < this.world.ammos.length; i++) {
+      const am = this.world.ammos[i];
+      if (am.collected) continue;
+      const dx = this.player.position.x - am.position.x;
+      const dz = this.player.position.z - am.position.z;
+      const d2 = dx * dx + dz * dz;
+      if (this.playerStatus === 'alive' && d2 <= 1.32 * 1.32) {
+        this.collectAmmo(i);
+        break;
+      }
+      if (d2 <= INTERACT_RADIUS * INTERACT_RADIUS) {
+        isNearAmmo = true;
+      }
+    }
+    this.nearbyAmmo = isNearAmmo;
+
     // 3a. Co-op downed teammate check & [E] Hold Revive
     let nearDownedId: string | null = null;
     let nearDownedName: string | null = null;
@@ -1905,7 +2267,7 @@ export class BackroomsEngine {
         if (!pc.discovered) {
           pc.discovered = true;
           pc.clue.discovered = true;
-          this.audio.playClueDiscover();
+          this.audio.playFeaturedImageSound(pc.clue.imageUrl);
         }
         clueTitle = `${pc.clue.titleAr} — ${pc.clue.badgeText}`;
         break;
@@ -1956,6 +2318,10 @@ export class BackroomsEngine {
           aiState:
             m.state === 'investigate' ? ('search' as const) : (m.state as 'patrol' | 'chase'),
           isMoving: true,
+          hp: m.hp,
+          maxHp: m.maxHp,
+          vanished: m.vanished,
+          defeated: m.defeated,
         }));
         nearestDist = this.monsters.syncFromNetwork(
           mapped,
@@ -1975,7 +2341,20 @@ export class BackroomsEngine {
           (caughtBy, previewFaceUrl) => this.startGameOverSequence(caughtBy, previewFaceUrl),
           this.world.colliders,
           (x, z) => this.world?.getGroundHeightAt(x, z) ?? 0,
-          this.player.flashlightOn
+          this.player.flashlightOn,
+          {
+            onPlayerFrozen: (sec, monster) => {
+              this.player?.applyFreeze(sec);
+              this.triggerGlitch(0.55);
+              this.showTemporaryPrompt(`تجمّد حركتك لـ ٣ ثوانٍ بسبب ${monster.name}!`, 3.0);
+            },
+            onMonsterVanishEffect: (pos, accent) => {
+              this.world?.spawnMonsterDissolveBurst(pos, accent);
+            },
+            onMonsterRespawned: (pos, accent) => {
+              this.world?.spawnMonsterDissolveBurst(pos, accent);
+            },
+          }
         );
       }
       this.nearestMonsterDist = nearestDist;
@@ -2029,9 +2408,7 @@ export class BackroomsEngine {
       : new THREE.Vector3();
 
     const safeAudioUrl =
-      caughtBy.audioUrl && caughtBy.audioUrl !== REDBULL_AUDIO_URL
-        ? caughtBy.audioUrl
-        : ENEMY_AUDIO_POOL[(this.currentLevel * 4) % ENEMY_AUDIO_POOL.length];
+      caughtBy.audioUrl || ENEMY_AUDIO_POOL[(this.currentLevel * 4) % ENEMY_AUDIO_POOL.length];
 
     this.audio.setAmbientActive(false);
     this.audio.setSoundtrackDuck(true);
@@ -2206,9 +2583,14 @@ export class BackroomsEngine {
       ? 1.0
       : Math.min(1, Math.max(this.glitchIntensity, proximityGlitch));
 
+    const levelCol = LEVEL_COLLECTIBLES[this.currentLevel];
+    const ammoState = this.player ? this.player.getAmmoState() : { inMag: 6, reserve: 6, isReloading: false };
+
     this.callbacks.onHudUpdate({
       levelId: this.currentLevel,
       levelTitle: LEVEL_CONFIGS[this.currentLevel].titleAr,
+      levelCollectibleUrl: levelCol.imageUrl,
+      levelCollectibleTitle: levelCol.titleAr,
       itemsCollected: this.itemsCollected,
       totalItems: this.totalItems,
       puzzlesSolved: this.puzzlesSolved,
@@ -2221,12 +2603,21 @@ export class BackroomsEngine {
       stamina: this.player ? this.player.stamina : 100,
       isExhausted: this.player ? this.player.isExhausted : false,
       flashlightOn: this.player ? this.player.flashlightOn : true,
+      battery: this.player ? this.player.battery : 100,
+      ammoInMag: ammoState.inMag,
+      ammoReserve: ammoState.reserve,
+      isReloading: ammoState.isReloading,
+      frozenSecondsLeft: this.player ? this.player.getFrozenSecondsLeft() : 0,
+      monstersDefeated: this.monstersDefeated,
       inWaterDepth: this.inWaterDepth,
       nearbyCollectible: this.nearbyCollectible,
       nearbySpecialCollectible: this.nearbySpecialCollectible,
       nearbyAlmondCup: this.nearbyAlmondCup,
       nearbyRedBull: this.nearbyRedBull,
       nearbyBandage: this.nearbyBandage,
+      nearbyBattery: this.nearbyBattery,
+      nearbyAmmo: this.nearbyAmmo,
+      nearbyPosterTitle: this.nearbyPosterTitle,
       nearbyPuzzleIndex: this.nearbyPuzzleIndex,
       nearbyClueTitle: this.nearbyClueTitle,
       nearbyExitDoor: this.nearbyExitDoor,

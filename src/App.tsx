@@ -16,7 +16,9 @@ import { SettingsModal } from './components/SettingsModal';
 import {
   clearCustomAudioFile,
   CustomAudioUrls,
+  LEVEL_COLLECTIBLES,
   loadSavedCustomAudio,
+  MENU_MUSIC_PLAYLIST,
   saveCustomAudioFile,
   SPECIAL_MONSTER_COLLECTIBLES,
 } from './game/assets/GameAssets';
@@ -45,6 +47,8 @@ import { COLLECTIBLES_PER_LEVEL } from './game/world/MazeGenerator';
 const INITIAL_HUD: HudState = {
   levelId: 0,
   levelTitle: LEVEL_CONFIGS[0].titleAr,
+  levelCollectibleUrl: LEVEL_COLLECTIBLES[0].imageUrl,
+  levelCollectibleTitle: LEVEL_COLLECTIBLES[0].titleAr,
   itemsCollected: 0,
   totalItems: COLLECTIBLES_PER_LEVEL,
   puzzlesSolved: 0,
@@ -57,12 +61,21 @@ const INITIAL_HUD: HudState = {
   stamina: 100,
   isExhausted: false,
   flashlightOn: true,
+  battery: 100,
+  ammoInMag: 6,
+  ammoReserve: 6,
+  isReloading: false,
+  frozenSecondsLeft: 0,
+  monstersDefeated: 0,
   inWaterDepth: 0,
   nearbyCollectible: false,
   nearbySpecialCollectible: false,
   nearbyAlmondCup: false,
   nearbyRedBull: false,
   nearbyBandage: false,
+  nearbyBattery: false,
+  nearbyAmmo: false,
+  nearbyPosterTitle: null,
   nearbyPuzzleIndex: null,
   nearbyClueTitle: null,
   nearbyExitDoor: false,
@@ -125,6 +138,8 @@ export default function App() {
   const [activePuzzle, setActivePuzzle] = useState<LevelPuzzleData | null>(null);
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [menuMusicMuted, setMenuMusicMuted] = useState(false);
+  const [menuMusicTrackIndex, setMenuMusicTrackIndex] = useState(0);
 
   const phaseRef = useRef<GamePhase>(phase);
   phaseRef.current = phase;
@@ -213,6 +228,9 @@ export default function App() {
     });
 
     engineRef.current = engine;
+    engine.audio.onMenuMusicTrackChange = setMenuMusicTrackIndex;
+    engine.setMenuMusicMuted(menuMusicMuted);
+    engine.setMenuMusicEnabled(phaseRef.current === 'menu' || showMultiplayerModal);
 
     loadSavedCustomAudio().then((loaded) => {
       if (cancelled) return;
@@ -228,6 +246,30 @@ export default function App() {
     // Mount WebGL lifecycle once; settings & custom audio propagate through engine methods
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setMenuMusicMuted(menuMusicMuted);
+    engine.setMenuMusicEnabled(phase === 'menu' || showMultiplayerModal);
+  }, [phase, showMultiplayerModal, menuMusicMuted]);
+
+  const handleToggleMenuMusic = () => {
+    setMenuMusicMuted((prev) => {
+      const next = !prev;
+      engineRef.current?.setMenuMusicMuted(next);
+      return next;
+    });
+  };
+
+  const handleNextMenuMusicTrack = () => {
+    const nextIdx = engineRef.current?.nextMenuMusicTrack();
+    if (typeof nextIdx === 'number') {
+      setMenuMusicTrackIndex(nextIdx);
+    } else {
+      setMenuMusicTrackIndex((prev) => (prev + 1) % MENU_MUSIC_PLAYLIST.length);
+    }
+  };
 
   const handleSettingsChange = (next: GameSettings) => {
     setSettings(next);
@@ -367,6 +409,11 @@ export default function App() {
           savedProgress={savedProgress}
           albumCount={monsterAlbum.length}
           albumTotal={SPECIAL_MONSTER_COLLECTIBLES.length}
+          menuMusicMuted={menuMusicMuted}
+          menuMusicTrackIndex={menuMusicTrackIndex}
+          menuMusicTrackCount={MENU_MUSIC_PLAYLIST.length}
+          onToggleMenuMusic={handleToggleMenuMusic}
+          onNextMenuMusicTrack={handleNextMenuMusicTrack}
           onStartGame={handleStartNewGame}
           onContinueGame={handleContinueGame}
           onOpenMultiplayer={() => {
@@ -487,6 +534,11 @@ export default function App() {
           lobby={lobbyState}
           initialJoinCode={initialJoinCode}
           errorMessage={coopError}
+          menuMusicMuted={menuMusicMuted}
+          menuMusicTrackIndex={menuMusicTrackIndex}
+          menuMusicTrackCount={MENU_MUSIC_PLAYLIST.length}
+          onToggleMenuMusic={handleToggleMenuMusic}
+          onNextMenuMusicTrack={handleNextMenuMusicTrack}
           onClearError={() => setCoopError(null)}
           onClose={() => setShowMultiplayerModal(false)}
         />
